@@ -6,7 +6,7 @@ server integrations.
 ## Plugin providers
 
 Keep a bundled provider in `plugins/<id>/` and register it through
-`@getpaseo/plugin/server/provider`. Antigravity and Muse Code follow this pattern. Built-in loading and SDK
+`@getpaseo/plugin/server/provider`. Muse Code follows this pattern. Built-in loading and SDK
 import rules belong to [plugins.md](plugins.md#built-in-plugins); the
 [public provider guide](../public-docs/plugins/providers.md) covers the provider contract.
 
@@ -17,10 +17,40 @@ executable resolution and applies `agents.providers.<provider-id>.command` and `
 connecting. Register the provider's icon with the plugin rather than adding it to the app's
 provider icon map. You do not need a core manifest entry or provider factory.
 
-| Provider    | Transport                                  | Setup and limitations                                            |
-| ----------- | ------------------------------------------ | ---------------------------------------------------------------- |
-| Antigravity | ACP over the installed `agy acp` CLI       | [Antigravity](../public-docs/supported-providers/antigravity.md) |
-| Muse Code   | MSP over one `muse serve` host per session | [Muse Code](../public-docs/supported-providers/muse-code.md)     |
+| Provider  | Transport                                  | Setup and limitations                                        |
+| --------- | ------------------------------------------ | ------------------------------------------------------------ |
+| Muse Code | MSP over one `muse serve` host per session | [Muse Code](../public-docs/supported-providers/muse-code.md) |
+
+## Antigravity native Hub
+
+The fork implements Antigravity directly in core, like Codex. Keep its provider ID
+`antigravity`; do not also register the old bundled ACP plugin. The native provider targets
+AGY 1.5.20 (embedded server 2.36.0). Its setup is in the
+[Antigravity guide](../public-docs/supported-providers/antigravity.md).
+
+A root session owns its Hub process group; native subagents borrow that Hub. An independent
+fork owns another Hub. Read an active conversation through its owning Hub. Use temporary Hubs
+for closed history and catalogue operations, and release them afterward. Keep native conversations
+and artifacts outside Paseo runtime cleanup.
+
+`--hub` alone does not select Hub mode in this version: the launch also requires
+`AGY_ENABLE_HUB=1`. Use `--app_data_dir=antigravity-cli` to share the CLI's conversation store.
+Hub authentication is separate from terminal CLI authentication even in that namespace.
+Do not copy credential files or rewrite the user's global MCP configuration.
+
+History reads and state observations use `disableRehydration`; browsing a transcript must
+not acquire execution ownership. Sending input is the execution boundary. This differs from
+Codex's separate `thread/read` and `thread/resume` methods, not from the product's history
+contract. Fork boundaries are inclusive native steps; a fork adds its own provenance step.
+
+AGY 1.5.20 accepts per-input configuration through `customAgentSpec.builtinAgent`.
+The older outer custom-agent shape is rejected by `SendUserCascadeMessage`. Bind current
+Paseo instructions and MCP credentials on each input, including after import, resume and fork;
+retaining a source branch's tool identity would attribute calls to the wrong agent.
+
+This provider remains an isolated candidate with unresolved concurrent fork/steer behavior.
+Acceptance and local native evidence are tracked in the
+[0.18.1 review](contracts/reviews/0.18.1.md#antigravity-native-rpc).
 
 ## Provider-native session options
 

@@ -199,7 +199,48 @@ const MOCK_SLOW_MODES: AgentProviderModeDefinition[] = [
   },
 ];
 
+export const ANTIGRAVITY_MODES: AgentProviderModeDefinition[] = [
+  {
+    id: "default",
+    label: "Ask",
+    description: "Ask before actions outside the granted workspace reads.",
+    icon: "Shield",
+    colorTier: "safe",
+  },
+  {
+    id: "accept-edits",
+    label: "Accept edits",
+    description: "Allow workspace reads and writes; ask before other actions.",
+    icon: "ShieldPlus",
+    colorTier: "moderate",
+  },
+  {
+    id: "plan",
+    label: "Plan",
+    description: "Ask for a plan before implementation. Approval rules still apply.",
+    icon: "ShieldEllipsis",
+    colorTier: "planning",
+  },
+  {
+    id: "full-access",
+    label: "Full access",
+    description: "Allow tool actions without asking.",
+    icon: "ShieldOff",
+    colorTier: "dangerous",
+    isUnattended: true,
+  },
+];
+
 export const AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
+  {
+    id: "antigravity",
+    label: "Antigravity",
+    description: "Google Antigravity through its native Hub RPC",
+    docsUrl: "https://antigravity.google/docs/cli/",
+    catalogRefresh: "on_demand",
+    defaultModeId: "full-access",
+    modes: ANTIGRAVITY_MODES,
+  },
   {
     id: "claude",
     label: "Claude",

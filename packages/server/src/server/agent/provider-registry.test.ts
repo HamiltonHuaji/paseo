@@ -682,6 +682,7 @@ test("launch-wrap support comes from the provider contract and follows extends",
     Object.keys(registry).map((id) => [id, registry[id].createClient(logger).supportsLaunchWrap]),
   );
   expect(support).toEqual({
+    antigravity: false,
     claude: true,
     codex: true,
     copilot: true,

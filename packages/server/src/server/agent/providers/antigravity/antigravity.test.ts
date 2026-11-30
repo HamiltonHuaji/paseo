@@ -1,0 +1,974 @@
+import { createServer, type ServerResponse } from "node:http";
+import { randomUUID } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import pino from "pino";
+import { AntigravityRpc } from "./native-rpc.js";
+import { AntigravityHistoryReader, completedBoundary, messageId } from "./history.js";
+import { AntigravitySession } from "./session.js";
+import { cascadeConfig, sessionSpec } from "./configuration.js";
+import { AntigravityClient, nativeHandle } from "./client.js";
+import { NativeStep, type NativeState } from "./native-schema.js";
+import type { AgentStreamEvent } from "../../agent-sdk-types.js";
+import { interactionResponse, pendingInteraction } from "./permissions.js";
+
+const releases: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of releases.splice(0).toReversed()) await close();
+});
+
+function user(text: string, clientMessageId = randomUUID()): NativeStep {
+  return {
+    type: "CORTEX_STEP_TYPE_USER_INPUT",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: { modelApiContentId: randomUUID(), createdAt: new Date().toISOString() },
+    userInput: { userResponse: text, clientMessageId },
+  };
+}
+function assistant(text: string): NativeStep {
+  return {
+    type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: { modelApiContentId: randomUUID(), createdAt: new Date().toISOString() },
+    plannerResponse: { response: text },
+  };
+}
+const model = {
+  label: "Test model",
+  modelId: "test",
+  modelOrAlias: { model: "MODEL_GOOGLE_GEMINI_2_5_PRO" },
+};
+const Request = z
+  .object({
+    conversationId: z.string().optional(),
+    cascadeId: z.string().optional(),
+    initialStepsPageBounds: z
+      .object({ startIndex: z.number(), endIndexExclusive: z.number().optional() })
+      .optional(),
+    items: z.array(z.object({ text: z.string() })).optional(),
+    clientMessageId: z.string().optional(),
+    disableRehydration: z.boolean().optional(),
+  })
+  .passthrough();
+
+async function fixture(initial: NativeStep[] = []) {
+  const id = randomUUID(),
+    trajectoryId = randomUUID();
+  const steps = initial;
+  const calls: Array<{ method: string; body: z.infer<typeof Request> }> = [];
+  const subscriptions = new Set<ServerResponse>();
+  const abort = new AbortController();
+  let idle = true;
+  let background = false;
+  let sendCount = 0;
+  let failSend: "none" | "after-accept" | "before-accept" = "none";
+  let blockSend: Promise<void> | undefined;
+  let pageFailure = false;
+  let interactionFailure = false;
+  const snapshot = (bounds?: { startIndex: number; endIndexExclusive?: number }): NativeState => {
+    const start = bounds
+      ? Math.max(0, bounds.startIndex < 0 ? steps.length + bounds.startIndex : bounds.startIndex)
+      : Math.max(0, steps.length - 50);
+    const end = bounds?.endIndexExclusive ?? steps.length;
+    const page = steps.slice(start, end);
+    return {
+      conversationId: id,
+      trajectoryId,
+      status: idle ? "CASCADE_RUN_STATUS_IDLE" : "CASCADE_RUN_STATUS_RUNNING",
+      executableStatus: "CASCADE_RUN_STATUS_IDLE",
+      executorLoopStatus: idle ? "CASCADE_RUN_STATUS_IDLE" : "CASCADE_RUN_STATUS_RUNNING",
+      fullyIdle: idle && !background,
+      mainTrajectoryUpdate: {
+        stepsUpdate: {
+          indices: page.map((_, index) => start + index),
+          steps: page,
+          totalLength: steps.length,
+        },
+      },
+      turnsUpdate: {
+        turns: steps.flatMap((step, index) =>
+          step.userInput ? [{ index, startStepIndex: index }] : [],
+        ),
+        totalLength: steps.filter((step) => step.userInput).length,
+      },
+      backgroundTasksUpdate: {
+        indices: background ? [0] : [],
+        backgroundTasks: background
+          ? [{ taskSnapshot: { taskId: "background", description: "Running shell" } }]
+          : [],
+        totalLength: background ? 1 : 0,
+      },
+      pendingAgentMessagesUpdate: { pendingAgentMessages: [], totalLength: 0 },
+    };
+  };
+  const frame = (res: ServerResponse, value: unknown) => {
+    const data = Buffer.from(JSON.stringify(value)),
+      prefix = Buffer.alloc(5);
+    prefix.writeUInt32BE(data.length, 1);
+    // Deliberately split a frame across writes to exercise Connect buffering.
+    res.write(prefix.subarray(0, 2));
+    res.write(prefix.subarray(2));
+    res.write(data);
+  };
+  const broadcast = () => {
+    for (const res of subscriptions) frame(res, { update: snapshot() });
+  };
+  const server = createServer((req, res) => {
+    void (async () => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const buffer = Buffer.concat(chunks);
+      const streaming = req.headers["content-type"] === "application/connect+json";
+      const body = Request.parse(JSON.parse(buffer.subarray(streaming ? 5 : 0).toString()));
+      const method = req.url!.split("/").at(-1)!;
+      calls.push({ method, body });
+      if (method === "StreamAgentStateUpdates") {
+        expect(body.disableRehydration).toBe(true);
+        if (pageFailure) {
+          res.writeHead(500);
+          res.end(JSON.stringify({ message: "History unavailable" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/connect+json" });
+        frame(res, { update: snapshot(body.initialStepsPageBounds) });
+        subscriptions.add(res);
+        res.once("close", () => subscriptions.delete(res));
+        return;
+      }
+      if (method === "SendUserCascadeMessage") {
+        sendCount++;
+        await blockSend;
+        if (failSend === "before-accept") {
+          res.destroy();
+          return;
+        }
+        steps.push(
+          user(body.items?.map((item) => item.text).join("\n") ?? "", body.clientMessageId),
+        );
+        idle = false;
+        broadcast();
+        if (failSend === "after-accept") {
+          res.destroy();
+          return;
+        }
+      }
+      if (method === "CancelCascadeInvocation") {
+        idle = true;
+        background = false;
+        broadcast();
+      }
+      if (method === "HandleCascadeUserInteraction" && interactionFailure) {
+        res.writeHead(500);
+        res.end(JSON.stringify({ message: "Question still pending" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end("{}");
+    })().catch((error: unknown) => {
+      res.writeHead(500);
+      res.end(JSON.stringify({ message: String(error) }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No fixture port");
+  const rpc = new AntigravityRpc({ port: address.port, token: "test", signal: abort.signal });
+  const close = async () => {
+    abort.abort();
+    for (const res of subscriptions) res.destroy();
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      }),
+    );
+  };
+  releases.push(close);
+  return {
+    id,
+    steps,
+    calls,
+    rpc,
+    snapshot,
+    broadcast,
+    update(value: Partial<NativeState>) {
+      for (const res of subscriptions)
+        frame(res, { update: { conversationId: id, trajectoryId, ...value } });
+    },
+    setIdle(value: boolean) {
+      idle = value;
+      broadcast();
+    },
+    setBackground(value: boolean) {
+      background = value;
+      broadcast();
+    },
+    setFailure(value: typeof failSend) {
+      failSend = value;
+    },
+    setPageFailure(value: boolean) {
+      pageFailure = value;
+    },
+    setInteractionFailure(value: boolean) {
+      interactionFailure = value;
+    },
+    holdSend(value: Promise<void>) {
+      blockSend = value;
+    },
+    get sendCount() {
+      return sendCount;
+    },
+    complete(text = "Done") {
+      steps.push(assistant(text));
+      idle = true;
+      broadcast();
+    },
+  };
+}
+
+async function sessionFor(runtime: Awaited<ReturnType<typeof fixture>>) {
+  const hub = { rpc: runtime.rpc, close: vi.fn(async () => undefined) };
+  const session = new AntigravitySession({
+    hub,
+    handle: { provider: "antigravity", sessionId: runtime.id },
+    config: { provider: "antigravity", cwd: "/workspace", model: "test" },
+    resolveModel: async () => model,
+  });
+  await session.initialize();
+  releases.push(() => session.close());
+  return { session, hub };
+}
+
+describe("native Antigravity history", () => {
+  it("reads an active conversation on its existing Hub without owning or stopping it", async () => {
+    const runtime = await fixture([user("existing history"), assistant("existing answer")]);
+    const { session, hub } = await sessionFor(runtime);
+    // This client has no process registry: creating an extra Hub would fail.
+    const client = new AntigravityClient({ logger: pino({ enabled: false }) });
+    const config = { provider: "antigravity", cwd: "/workspace" };
+    const reader = await client.openHistoryReader(session.describePersistence(), config);
+    expect((await reader.readBefore()).entries).toHaveLength(2);
+    await reader.close();
+    const historical = await client.resumeSession(
+      session.describePersistence(),
+      config,
+      undefined,
+      { purpose: "history" },
+    );
+    expect(historical.rpc).toBe(session.rpc);
+    await historical.close();
+    await client.shutdown();
+    expect(hub.close).not.toHaveBeenCalled();
+    await session.startTurn("The writer still works");
+    expect(runtime.sendCount).toBe(1);
+  });
+  it("pages bounded native steps and rejects a cursor after identity drift", async () => {
+    const runtime = await fixture(
+      Array.from({ length: 130 }, (_, index) =>
+        index % 2 ? assistant(String(index)) : user(String(index)),
+      ),
+    );
+    const reader = new AntigravityHistoryReader(runtime.rpc, runtime.id, async () => undefined);
+    const first = await reader.readBefore();
+    expect(first.entries).toHaveLength(50);
+    expect(first.entries[0]?.item).toMatchObject({ type: "user_message", text: "80" });
+    const second = await reader.readBefore(first.nextCursor!);
+    expect(second.entries).toHaveLength(50);
+    expect(second.entries[0]?.item).toMatchObject({ text: "30" });
+    expect(runtime.calls.every(({ body }) => body.disableRehydration)).toBe(true);
+    runtime.steps[80] = user("Replaced");
+    await expect(reader.readBefore(first.nextCursor!)).rejects.toThrow("Native history changed");
+  });
+  it("forks an earlier complete tool boundary while the source is running", async () => {
+    const tool: NativeStep = {
+      type: "CORTEX_STEP_TYPE_RUN_COMMAND",
+      status: "CORTEX_STEP_STATUS_DONE",
+      metadata: { modelApiContentId: "tool" },
+      runCommand: { commandLine: "pwd", combinedOutput: { full: "/workspace" } },
+    };
+    const runtime = await fixture([user("first"), tool, assistant("result"), user("next")]);
+    runtime.setIdle(false);
+    expect(
+      await completedBoundary(
+        runtime.rpc,
+        runtime.id,
+        messageId(runtime.snapshot(), 0, runtime.steps[0]!),
+      ),
+    ).toBe(2);
+    await expect(
+      completedBoundary(
+        runtime.rpc,
+        runtime.id,
+        messageId(runtime.snapshot(), 3, runtime.steps[3]!),
+      ),
+    ).rejects.toThrow("earlier completed turn");
+  });
+  it("reports a failed read instead of replacing history with an empty session", async () => {
+    const runtime = await fixture([user("preserve me")]);
+    runtime.setPageFailure(true);
+    const reader = new AntigravityHistoryReader(runtime.rpc, runtime.id, async () => undefined);
+    await expect(reader.readBefore()).rejects.toThrow("History unavailable");
+    expect(runtime.calls.every(({ method }) => method === "StreamAgentStateUpdates")).toBe(true);
+  });
+});
+
+describe("native Antigravity input and runtime", () => {
+  it("settles a sparse fully-idle snapshot without retaining old queued work", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    const result = session.run("Reply once");
+    await vi.waitFor(() => expect(runtime.sendCount).toBe(1));
+    runtime.update({
+      fullyIdle: false,
+      pendingAgentMessagesUpdate: {
+        totalLength: 1,
+        pendingAgentMessages: [{ id: "native-wakeup" }],
+      },
+      backgroundTasksUpdate: {
+        totalLength: 1,
+        indices: [0],
+        backgroundTasks: [{ taskSnapshot: { taskId: "native-task" } }],
+      },
+    });
+    await vi.waitFor(() => expect(session.hasPendingWakeup()).toBe(true));
+    runtime.steps.push(assistant("Completed"));
+    const idle = runtime.snapshot();
+    delete idle.pendingAgentMessagesUpdate;
+    delete idle.backgroundTasksUpdate;
+    runtime.update({
+      ...idle,
+      fullyIdle: true,
+      executableStatus: "CASCADE_RUN_STATUS_IDLE",
+      executorLoopStatus: "CASCADE_RUN_STATUS_IDLE",
+    });
+    await expect(result).resolves.toMatchObject({ finalText: "Completed" });
+    expect(session.hasPendingWakeup()).toBe(false);
+  });
+
+  it("keeps an accepted steer accepted when clearing the previous question fails", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    const start = await session.startTurn("Ask a question");
+    runtime.steps.push({
+      type: "CORTEX_STEP_TYPE_ASK_QUESTION",
+      status: "CORTEX_STEP_STATUS_WAITING",
+      requestedInteraction: {
+        askQuestion: { questions: [{ question: "Choose", options: [{ id: "a", text: "A" }] }] },
+      },
+    });
+    runtime.broadcast();
+    await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(1));
+    runtime.setInteractionFailure(true);
+    await expect(
+      session.steerActiveTurn("Use my correction", {
+        expectedTurnId: start.turnId,
+        clientMessageId: "correction",
+        clearPendingPermissions: true,
+      }),
+    ).resolves.toMatchObject({ status: "accepted" });
+    expect(runtime.sendCount).toBe(2);
+    expect(session.getPendingPermissions()).toHaveLength(1);
+  });
+
+  it("records the effective model when uncertain input is confirmed later", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    runtime.setFailure("before-accept");
+    await expect(session.startTurn("late receipt", { clientMessageId: "late" })).rejects.toThrow();
+    runtime.steps.push(user("late receipt", "late"));
+    runtime.setIdle(false);
+    runtime.complete("Accepted once");
+    await vi.waitFor(async () => expect(await session.canStopRuntime()).toBe(true));
+    expect(runtime.sendCount).toBe(1);
+    expect(session.describePersistence().metadata?.agyPermissionGrants).toEqual([
+      "read_file(/workspace)",
+    ]);
+  });
+
+  it("takes fork configuration from the selected historical turn", async () => {
+    const old = user("old");
+    old.userInput!.userAgentSpec = sessionSpec(
+      {},
+      { provider: "antigravity", cwd: "/workspace", systemPrompt: "old source identity" },
+    );
+    const recent = user("recent");
+    recent.userInput!.userAgentSpec = sessionSpec(
+      {},
+      { provider: "antigravity", cwd: "/workspace", systemPrompt: "recent source identity" },
+    );
+    const runtime = await fixture([old, assistant("old answer"), recent, assistant("new answer")]);
+    const { session } = await sessionFor(runtime);
+    const result = await session.forkSpec(messageId(runtime.snapshot(), 0, old), {
+      provider: "antigravity",
+      cwd: "/workspace",
+      systemPrompt: "target identity",
+    });
+    expect(JSON.stringify(result)).toContain("target identity");
+    expect(JSON.stringify(result)).not.toContain("source identity");
+    expect(runtime.calls.every(({ method }) => method === "StreamAgentStateUpdates")).toBe(true);
+  });
+
+  it("does not finish at a completed tool while the native model loop is still running", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    const types: string[] = [];
+    session.subscribe((event) => types.push(event.type));
+    await session.startTurn("run a tool then answer");
+    runtime.steps.push({
+      type: "CORTEX_STEP_TYPE_RUN_COMMAND",
+      status: "CORTEX_STEP_STATUS_DONE",
+      runCommand: { commandLine: "pwd" },
+    });
+    runtime.broadcast();
+    await vi.waitFor(() => expect(types).toContain("timeline"));
+    expect(types).not.toContain("turn_completed");
+    expect(await session.canStopRuntime()).toBe(false);
+    runtime.complete("Tool finished, answer ready");
+    await vi.waitFor(() => expect(types).toContain("turn_completed"));
+  });
+  it("treats a repeated accepted client message as a receipt without leaving a phantom turn", async () => {
+    const runtime = await fixture([
+      user("already sent", "same-input"),
+      assistant("already answered"),
+    ]);
+    const { session } = await sessionFor(runtime);
+    const result = await session.run("already sent", { clientMessageId: "same-input" });
+    expect(result.canceled).toBe(false);
+    expect(runtime.sendCount).toBe(0);
+    expect(await session.canStopRuntime()).toBe(true);
+  });
+
+  it("completes a turn that recovered from a failed tool", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    const result = session.run("Recover after the command fails");
+    await vi.waitFor(() => expect(runtime.sendCount).toBe(1));
+    runtime.steps.push({
+      type: "CORTEX_STEP_TYPE_GENERIC",
+      status: "CORTEX_STEP_STATUS_ERROR",
+      error: { shortError: "First command failed" },
+    });
+    runtime.complete("Recovered successfully");
+    await expect(result).resolves.toMatchObject({ finalText: "Recovered successfully" });
+  });
+
+  it("reports a native background wakeup as another foreground turn", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const eventTypes = () => events.map((event) => event.type);
+    runtime.setIdle(false);
+    await vi.waitFor(() => expect(eventTypes()).toContain("turn_started"));
+    runtime.complete("Background result");
+    await vi.waitFor(() => expect(eventTypes()).toContain("turn_completed"));
+  });
+
+  it("streams a turn, accepts steer, and waits for both native inputs before completing", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const start = await session.startTurn("first", { clientMessageId: "first" });
+    expect(
+      await session.steerActiveTurn("correction", {
+        expectedTurnId: start.turnId,
+        clientMessageId: "second",
+      }),
+    ).toMatchObject({ status: "accepted" });
+    expect(runtime.sendCount).toBe(2);
+    expect(await session.canStopRuntime()).toBe(false);
+    runtime.complete();
+    const completed = () => events.filter((event) => event.type === "turn_completed");
+    await vi.waitFor(() => expect(completed()).toHaveLength(1));
+    expect(
+      events.filter((event) => event.type === "timeline").map((event) => event.item.type),
+    ).toEqual(["user_message", "user_message", "assistant_message"]);
+    expect(await session.canStopRuntime()).toBe(true);
+    runtime.setBackground(true);
+    expect(await session.canStopRuntime()).toBe(false);
+  });
+  it("recognizes an accepted input after the HTTP response is lost without resending it", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    runtime.setFailure("after-accept");
+    await session.startTurn("accepted once", { clientMessageId: "receipt" });
+    expect(runtime.sendCount).toBe(1);
+    runtime.complete();
+    await vi.waitFor(async () => expect(await session.canStopRuntime()).toBe(true));
+  });
+  it("retains uncertain delivery and blocks blind retry or a false stop confirmation", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    runtime.setFailure("before-accept");
+    await expect(session.startTurn("uncertain", { clientMessageId: "unknown" })).rejects.toThrow();
+    await expect(session.startTurn("uncertain", { clientMessageId: "unknown" })).rejects.toThrow(
+      "unresolved",
+    );
+    await expect(session.interrupt()).rejects.toThrow("unresolved");
+    expect(runtime.sendCount).toBe(1);
+    expect(await session.canStopRuntime()).toBe(false);
+  });
+  it("serializes Stop behind an in-flight send", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    let release!: () => void;
+    runtime.holdSend(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const sending = session.startTurn("pending");
+    await vi.waitFor(() => expect(runtime.sendCount).toBe(1));
+    const stopping = session.interrupt();
+    expect(runtime.calls.some(({ method }) => method === "CancelCascadeInvocation")).toBe(false);
+    release();
+    await sending;
+    await stopping;
+    expect(
+      runtime.calls.findLastIndex(({ method }) => method === "CancelCascadeInvocation"),
+    ).toBeGreaterThan(runtime.calls.findIndex(({ method }) => method === "SendUserCascadeMessage"));
+  });
+  it("reconciles stale pending wakeups when foreground goes idle with background work still active", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    const result = session.run("Launch background work");
+    await vi.waitFor(() => expect(runtime.sendCount).toBe(1));
+    runtime.update({
+      fullyIdle: false,
+      pendingAgentMessagesUpdate: {
+        totalLength: 1,
+        pendingAgentMessages: [{ id: "native-wakeup" }],
+      },
+      backgroundTasksUpdate: {
+        totalLength: 1,
+        indices: [0],
+        backgroundTasks: [{ taskSnapshot: { taskId: "bg-task" } }],
+      },
+    });
+    await vi.waitFor(() => expect(session.hasPendingWakeup()).toBe(true));
+    runtime.steps.push(assistant("Running in background"));
+    const snapshot = runtime.snapshot();
+    delete snapshot.pendingAgentMessagesUpdate;
+    runtime.update({
+      ...snapshot,
+      fullyIdle: false,
+      executableStatus: "CASCADE_RUN_STATUS_IDLE",
+      executorLoopStatus: "CASCADE_RUN_STATUS_IDLE",
+      backgroundTasksUpdate: {
+        totalLength: 1,
+        indices: [0],
+        backgroundTasks: [{ taskSnapshot: { taskId: "bg-task" } }],
+      },
+    });
+    await expect(result).resolves.toMatchObject({ finalText: "Running in background" });
+    expect(session.hasPendingWakeup()).toBe(true);
+  });
+
+  it("keeps writer ownership after close fails and rejects a replacement writer", async () => {
+    const runtime = await fixture();
+    const { session, hub } = await sessionFor(runtime);
+    hub.close.mockRejectedValueOnce(new Error("kill timeout"));
+    await expect(session.close()).rejects.toThrow("kill timeout");
+    const other = new AntigravitySession({
+      hub,
+      handle: session.describePersistence(),
+      config: { provider: "antigravity", cwd: "/workspace" },
+      resolveModel: async () => model,
+    });
+    await expect(other.initialize()).rejects.toThrow("already has a Paseo writer");
+    await session.close();
+  });
+});
+
+async function multiConversationHub() {
+  const conversations = new Map<string, { trajectoryId: string; steps: NativeStep[] }>();
+  const subscriptions = new Map<string, Set<ServerResponse>>();
+  const abort = new AbortController();
+  const frame = (res: ServerResponse, value: unknown) => {
+    const data = Buffer.from(JSON.stringify(value)),
+      prefix = Buffer.alloc(5);
+    prefix.writeUInt32BE(data.length, 1);
+    res.write(prefix);
+    res.write(data);
+  };
+  const snapshot = (
+    id: string,
+    bounds?: { startIndex: number; endIndexExclusive?: number },
+  ): NativeState => {
+    const conv = conversations.get(id)!;
+    const start = bounds
+      ? Math.max(
+          0,
+          bounds.startIndex < 0 ? conv.steps.length + bounds.startIndex : bounds.startIndex,
+        )
+      : Math.max(0, conv.steps.length - 50);
+    const end = bounds?.endIndexExclusive ?? conv.steps.length;
+    const page = conv.steps.slice(start, end);
+    return {
+      conversationId: id,
+      trajectoryId: conv.trajectoryId,
+      status: "CASCADE_RUN_STATUS_IDLE",
+      executableStatus: "CASCADE_RUN_STATUS_IDLE",
+      executorLoopStatus: "CASCADE_RUN_STATUS_IDLE",
+      fullyIdle: true,
+      mainTrajectoryUpdate: {
+        stepsUpdate: {
+          indices: page.map((_, offset) => start + offset),
+          steps: page,
+          totalLength: conv.steps.length,
+        },
+      },
+      turnsUpdate: {
+        turns: conv.steps.flatMap((step, index) =>
+          step.userInput ? [{ index, startStepIndex: index }] : [],
+        ),
+        totalLength: conv.steps.filter((step) => step.userInput).length,
+      },
+    };
+  };
+  const handleRequest = async (
+    req: Parameters<Parameters<typeof createServer>[0]>[0],
+    res: ServerResponse,
+  ) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const buffer = Buffer.concat(chunks);
+    const streaming = req.headers["content-type"] === "application/connect+json";
+    const body = z
+      .record(z.string(), z.unknown())
+      .parse(JSON.parse(buffer.subarray(streaming ? 5 : 0).toString()));
+    const method = req.url!.split("/").at(-1)!;
+    if (method === "StartCascade") {
+      const cascadeId = randomUUID();
+      conversations.set(cascadeId, { trajectoryId: randomUUID(), steps: [] });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ cascadeId }));
+      return;
+    }
+    if (method === "ForkConversation") {
+      const sourceId = z.string().parse(body.sourceCascadeId);
+      const at = z.number().parse(body.forkAtStepIndex);
+      const source = conversations.get(sourceId)!;
+      const newCascadeId = randomUUID();
+      conversations.set(newCascadeId, {
+        trajectoryId: randomUUID(),
+        steps: structuredClone(source.steps.slice(0, at + 1)),
+      });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ newCascadeId, forkedAtStepIndex: at }));
+      return;
+    }
+    if (method === "GetCascadeModelConfigData") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ clientModelConfigs: [model] }));
+      return;
+    }
+    if (method === "StreamAgentStateUpdates") {
+      const id = z.string().parse(body.conversationId);
+      res.writeHead(200, { "Content-Type": "application/connect+json" });
+      frame(res, {
+        update: snapshot(
+          id,
+          body.initialStepsPageBounds as
+            | { startIndex: number; endIndexExclusive?: number }
+            | undefined,
+        ),
+      });
+      let subs = subscriptions.get(id);
+      if (!subs) {
+        subs = new Set();
+        subscriptions.set(id, subs);
+      }
+      subs.add(res);
+      res.once("close", () => subs?.delete(res));
+      return;
+    }
+    if (method === "SendUserCascadeMessage") {
+      const id = z.string().parse(body.cascadeId);
+      const items = z.array(z.object({ text: z.string() })).parse(body.items ?? []);
+      const clientMessageId = z.string().optional().parse(body.clientMessageId);
+      const conv = conversations.get(id)!;
+      conv.steps.push(
+        user(items.map((item) => item.text).join("\n"), clientMessageId),
+        assistant("Reply on " + id),
+      );
+      for (const sub of subscriptions.get(id) ?? []) frame(sub, { update: snapshot(id) });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end("{}");
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end("{}");
+  };
+  const server = createServer((req, res) => {
+    void handleRequest(req, res);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No multi-hub port");
+  const rpc = new AntigravityRpc({ port: address.port, token: "test", signal: abort.signal });
+  let closed = false;
+  const close = vi.fn(async () => {
+    if (closed) return;
+    closed = true;
+    abort.abort();
+    for (const subs of subscriptions.values()) for (const res of subs) res.destroy();
+    server.closeAllConnections();
+    if (!server.listening) return;
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  });
+  releases.push(close);
+  return { rpc, signal: abort.signal, abort, close, conversations };
+}
+
+describe("shared native Antigravity Hub", () => {
+  it("shares one Hub across concurrent sessions, forks, rewinds, and catalog reads until the last lease closes", async () => {
+    const started: Array<Awaited<ReturnType<typeof multiConversationHub>>> = [];
+    const openHub = vi.fn(async () => {
+      const hub = await multiConversationHub();
+      started.push(hub);
+      return hub;
+    });
+    const client = new AntigravityClient({ logger: pino({ enabled: false }), openHub });
+    const config = { provider: "antigravity" as const, cwd: "/workspace", model: "test" };
+    const [first, second, catalog] = await Promise.all([
+      client.createSession(config),
+      client.createSession(config),
+      client.fetchCatalog({ scope: "workspace", cwd: "/workspace" }),
+    ]);
+    expect(openHub).toHaveBeenCalledTimes(1);
+    expect(first.rpc).toBe(second.rpc);
+    expect(catalog.models).toHaveLength(1);
+
+    await first.run("Base turn");
+    const reader = await client.openHistoryReader(first.describePersistence(), config);
+    const page = await reader.readBefore();
+    await reader.close();
+    const boundary = page.entries.find((entry) => entry.item.type === "user_message")!;
+    const forked = await client.forkSession(first, {
+      boundaryMessageId: boundary.providerMessageId!,
+      targetConfig: config,
+    });
+    expect(openHub).toHaveBeenCalledTimes(1);
+    expect(forked.rpc).toBe(first.rpc);
+
+    await forked.run("Second turn on fork");
+    const forkReader = await client.openHistoryReader(forked.describePersistence(), config);
+    const forkPage = await forkReader.readBefore();
+    await forkReader.close();
+    const secondUser = forkPage.entries.findLast((entry) => entry.item.type === "user_message")!;
+    await forked.revertConversation({ messageId: secondUser.providerMessageId! });
+    expect(openHub).toHaveBeenCalledTimes(1);
+    expect(started[0]!.close).not.toHaveBeenCalled();
+
+    await first.close();
+    await forked.close();
+    expect(started[0]!.close).not.toHaveBeenCalled();
+    await expect(second.run("Still alive")).resolves.toMatchObject({
+      finalText: "Reply on " + second.id,
+    });
+
+    await second.close();
+    expect(started[0]!.close).toHaveBeenCalledTimes(1);
+
+    const third = await client.createSession(config);
+    expect(openHub).toHaveBeenCalledTimes(2);
+    await third.close();
+    expect(started[1]!.close).toHaveBeenCalledTimes(1);
+    await client.shutdown();
+  });
+
+  it("restarts the shared Hub after an unexpected exit and rejects per-session launch wrappers", async () => {
+    const started: Array<Awaited<ReturnType<typeof multiConversationHub>>> = [];
+    const openHub = vi.fn(async () => {
+      const hub = await multiConversationHub();
+      started.push(hub);
+      return hub;
+    });
+    const client = new AntigravityClient({ logger: pino({ enabled: false }), openHub });
+    const config = { provider: "antigravity" as const, cwd: "/workspace", model: "test" };
+
+    await expect(
+      client.createSession(config, {
+        wrap: (command, args) => ({ command, args }),
+      }),
+    ).rejects.toThrow("per-session launch wrappers");
+    expect(openHub).not.toHaveBeenCalled();
+
+    const first = await client.createSession(config);
+    expect(openHub).toHaveBeenCalledTimes(1);
+    started[0]!.abort.abort(new Error("Hub crashed"));
+    await first.close().catch(() => undefined);
+
+    const recovered = await client.createSession(config);
+    expect(openHub).toHaveBeenCalledTimes(2);
+    await recovered.close();
+    await client.shutdown();
+  });
+});
+
+it("removes only Paseo's previous permission grants when changing modes after resume", () => {
+  const base = {
+    plannerConfig: {
+      toolConfig: { permissionConfig: { effectiveGrants: { allow: ["read_file(/user-config)"] } } },
+    },
+  };
+  const editing = cascadeConfig(
+    base,
+    { provider: "antigravity", cwd: "/workspace", modeId: "accept-edits" },
+    model,
+  );
+  const restored = cascadeConfig(
+    editing,
+    { provider: "antigravity", cwd: "/workspace", modeId: "default" },
+    model,
+    ["read_file(/workspace)", "write_file(/workspace)"],
+  );
+  expect(restored).toMatchObject({
+    plannerConfig: {
+      toolConfig: {
+        permissionConfig: {
+          effectiveGrants: {
+            allow: ["read_file(/user-config)", "read_file(/workspace)"],
+          },
+        },
+      },
+    },
+  });
+});
+
+it("binds native question answers to the pending trajectory and preserves custom text", () => {
+  const waiting: NativeStep = {
+    type: "CORTEX_STEP_TYPE_ASK_QUESTION",
+    status: "CORTEX_STEP_STATUS_WAITING",
+    requestedInteraction: {
+      askQuestion: { questions: [{ question: "Choose", options: [{ id: "a", text: "A" }] }] },
+    },
+  };
+  const pending = pendingInteraction("conversation", "trajectory", 9, waiting)!;
+  expect(
+    interactionResponse(pending, {
+      behavior: "allow",
+      updatedInput: { answers: { "1": "custom answer" } },
+    }),
+  ).toMatchObject({
+    trajectoryId: "trajectory",
+    stepIndex: 9,
+    askQuestion: {
+      responses: [{ question: "Choose", selectedOptionIds: [], writeInResponse: "custom answer" }],
+    },
+  });
+  expect(interactionResponse(pending, { behavior: "deny" })).toMatchObject({
+    askQuestion: { cancelled: true },
+  });
+  expect(
+    pendingInteraction("conversation", "trajectory", 9, { ...waiting, completedInteractions: [{}] })
+      ?.request.id,
+  ).not.toBe(pending.request.id);
+});
+
+it("rebinds current MCP identity and instructions while preserving user configuration", () => {
+  const spec = sessionSpec(
+    {
+      builtinAgent: {
+        cascadeConfig: {
+          plannerConfig: {
+            customizationConfig: {
+              mcpServers: [
+                { serverName: "user", command: "custom" },
+                { serverName: "paseo", headers: { Authorization: "old" } },
+              ],
+            },
+            promptSectionCustomizationConfig: {
+              appendPromptSections: [
+                { title: "User", content: "keep" },
+                { title: "Paseo session", content: "old identity" },
+              ],
+            },
+          },
+        },
+      },
+    },
+    { provider: "antigravity", cwd: "/project", systemPrompt: "new identity" },
+    {
+      mcpServers: {
+        paseo: { type: "http", url: "http://localhost/new", headers: { Authorization: "current" } },
+      },
+    },
+    ["paseo"],
+  );
+  const encoded = JSON.stringify(spec);
+  expect(encoded).toContain("current");
+  expect(encoded).toContain("http://localhost/new");
+  expect(encoded).toContain("custom");
+  expect(encoded).toContain("keep");
+  expect(encoded).toContain("new identity");
+  expect(encoded).not.toContain("old");
+  expect(Object.keys(spec)).toEqual(["builtinAgent"]);
+  expect(spec).toMatchObject({
+    builtinAgent: {
+      customizationDiscovery: {
+        mcp: {
+          inheritUser: true,
+          servers: [
+            { serverName: "user", command: "custom" },
+            {
+              serverName: expect.stringMatching(/^paseo__paseo_[a-f0-9]{12}$/),
+              serverUrl: "http://localhost/new",
+              headers: { Authorization: "current" },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const rebound = sessionSpec(
+    spec,
+    { provider: "antigravity", cwd: "/project" },
+    {
+      mcpServers: {
+        paseo: {
+          type: "http",
+          url: "http://localhost/new",
+          headers: { Authorization: "replacement" },
+        },
+      },
+    },
+    ["paseo"],
+  );
+  expect(JSON.stringify(rebound)).not.toContain('"current"');
+  expect(JSON.stringify(rebound)).toContain("replacement");
+  expect(JSON.stringify(rebound)).toContain("custom");
+  expect(
+    cascadeConfig({}, { provider: "antigravity", cwd: "/project", modeId: "default" }, model),
+  ).toMatchObject({
+    plannerConfig: {
+      planModel: model.modelOrAlias.model,
+      toolConfig: { autoAllowAllInteractions: false, mcp: { nonBlockingTurnLoad: false } },
+    },
+  });
+});
+
+it.each(["sessionId", "conversationId"])(
+  "migrates legacy %s handles without discarding unknown metadata",
+  (field) => {
+    const old = {
+      provider: "antigravity",
+      sessionId: "plugin:" + JSON.stringify({ version: 1, data: { [field]: "native", future: 7 } }),
+      metadata: { unknown: { keep: true } },
+    };
+    expect(nativeHandle(old)).toMatchObject({
+      sessionId: "native",
+      nativeHandle: "native",
+      metadata: { ...old.metadata, agyLegacyHandle: old.sessionId },
+    });
+    expect(() => nativeHandle({ ...old, sessionId: "plugin:{}" })).toThrow();
+  },
+);

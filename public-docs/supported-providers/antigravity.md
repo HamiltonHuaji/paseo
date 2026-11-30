@@ -1,6 +1,6 @@
 ---
 title: Antigravity
-description: Run Antigravity in Paseo through the official agy CLI over ACP.
+description: Run Antigravity through the native Hub RPC on your host.
 nav: Antigravity
 order: 23
 category: Providers
@@ -8,86 +8,56 @@ category: Providers
 
 # Antigravity
 
-Paseo runs Antigravity through the official Agent Client Protocol (`agy acp`) on your installed `agy` CLI. Paseo drives your local CLI with your existing sign-in instead of calling Google endpoints directly.
+This fork runs the installed Antigravity CLI as a native Hub. It connects directly to the Hub's
+RPC service and uses Antigravity's native conversations, tools and branches.
 
 ## Getting started
 
-Antigravity is built into Paseo and enabled by default. You do not need a plugin or extra configuration.
+Install the [official Antigravity CLI](https://antigravity.google/docs/cli/) on your daemon host.
+This integration targets version **1.5.20**. It does not provide an ACP fallback or support older
+RPC versions.
 
-1. Install the [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`) version 1.5.1 or later on your daemon host.
-2. Run `agy` in a terminal and sign in.
-3. In Paseo, choose **Antigravity** when you start an agent.
+The Hub needs its own sign-in. Signing into the terminal `agy` interface does not sign into the
+Hub on the tested Linux installation. Start a Hub in your terminal:
 
-If `agy` is outside your daemon PATH, use a [command override](/docs/custom-providers#custom-binary) and keep `acp` in the arguments.
+```bash
+AGY_ENABLE_HUB=1 agy --hub --hub-port=51524 --app_data_dir=antigravity-cli
+```
 
-## Permissions
+Open the local link it prints and follow its sign-in flow. If the host is remote, forward that
+port over SSH. Treat the printed bootstrap link as a credential. Close this setup Hub after
+sign-in; Paseo starts and owns one shared Hub for its sessions.
 
-Paseo connects to `agy acp` and shows the permission modes that the CLI provides. **Full access** is the default mode.
+Choose **Antigravity** when you create an agent. If `agy` is outside the daemon's PATH, set a
+[command override](/docs/custom-providers#custom-binary) to its binary path. Do not include
+`acp`; Paseo supplies the Hub arguments.
 
-| Mode         | Effect                                                                                                                  |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| Full access  | Paseo approves tool requests that offer a single **Allow once** action. Antigravity still enforces its own tool policy. |
-| Default      | Paseo shows approval requests for edits and commands that Antigravity policy requires you to approve.                   |
-| Accept edits | Antigravity approves workspace edits automatically and still asks about commands that require approval.                 |
-| Plan         | Antigravity plans before it acts.                                                                                       |
+## Permissions and input
 
-Finish or stop the current turn before you switch to or from **Full access**.
+**Full access** remains the default permission preset. You can select **Ask**, **Accept edits**,
+or **Plan**. Plan adds an instruction to propose a plan first; it is not a filesystem sandbox.
+User configuration remains in Antigravity. Paseo supplies session instructions and MCP servers
+for the current agent without rewriting global configuration.
 
-Use personal Google sign-in (`oauth-personal`) for interactive sessions. For unattended or scheduled runs, configure API-key authentication (`GEMINI_API_KEY` or `agent-platform`) instead of consumer OAuth.
+Enter inserts a newline. Ctrl/Cmd+Enter sends or steers; Tab queues input. Stop cancels the
+current execution and its background work. AGY may consume a steer at its next invocation;
+its turn semantics differ from Codex's live turn steering.
 
-## Sessions and tools
+## History and branches
 
-- Paseo can import CLI sessions and restore conversation history when it reopens a chat.
-- Antigravity publishes slash commands and skills, accepts image attachments, and receives the MCP servers configured for the agent.
-- Send a follow-up after the current turn finishes, or interrupt the turn to change direction.
-
-After an upgrade, an older Hub trigger can report that its Antigravity model is unavailable. Open the trigger in Hub and select the model and thinking level again.
+You can import native CLI conversations, browse archived history, fork a completed historical
+turn, and rewind before a user turn. Forking uses the same working directory and leaves workspace
+files alone. Rewind creates a native branch and keeps the previous branch available for recovery.
+Closing the client does not stop the agent. Closing or recycling an owned runtime keeps the native
+history and artifacts.
 
 ## Troubleshooting
 
-In Paseo, open **Settings → Providers → Antigravity** and select **Diagnostic report**. The report shows the command that Paseo runs, where the daemon found `agy`, the `agy` version, the number of models, and whether `agy` runs in an SSH session.
+Open **Settings → Providers → Antigravity** for the native transport diagnostic and refresh the
+model catalogue after changing sign-in or updating the CLI. A successful OAuth exchange does not
+establish that the account is eligible to use Antigravity. If Antigravity reports a region or
+account restriction, resolve that restriction through the account service.
 
-### New models are missing
-
-Paseo discovers Antigravity models and thinking levels once on first startup (or after you update the `agy` CLI) and caches the catalog on disk across daemon restarts without background polling. When your account gains new models, open **Settings → Providers → Antigravity** and select **Refresh**.
-
-### Paseo shows different models than `agy models`
-
-`agy` keeps two sign-ins on one machine. In an SSH session, `agy` reads its sign-in from a token file. Outside an SSH session, `agy` reads its sign-in from the keyring of the operating system. If the two sign-ins use different Google accounts, your terminal and Paseo show different models. [Antigravity CLI issue 1336](https://github.com/google-antigravity/antigravity-cli/issues/1336) tracks this behavior.
-
-Paseo runs `agy` with the environment of the daemon. A daemon that you started from an SSH session runs `agy` in an SSH session. A daemon that a desktop session or a service manager started runs `agy` outside one. The `SSH session` row of the diagnostic report shows which one applies.
-
-If the row shows `SSH session: no`, do these steps in a terminal on the daemon host:
-
-1. List the models of the sign-in that Paseo uses:
-
-   ```bash
-   env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY agy models
-   ```
-
-2. If the list is not the one you expect, start `agy` with the same sign-in:
-
-   ```bash
-   env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY agy
-   ```
-
-3. Run `/logout`, then sign in with the account that has your plan.
-4. In Paseo, open **Settings → Providers → Antigravity** and select **Refresh**.
-
-If the row shows `SSH session: yes`, do the same steps in a terminal that is not an SSH session. Use `SSH_CONNECTION=1 agy models` in step 1 and `SSH_CONNECTION=1 agy` in step 2.
-
-To keep both sign-ins and make Paseo use the one from your SSH terminal, set an SSH variable for the provider in `~/.paseo/config.json`:
-
-```json
-{
-  "agents": {
-    "providers": {
-      "antigravity": {
-        "env": { "SSH_CONNECTION": "paseo" }
-      }
-    }
-  }
-}
-```
-
-Run `paseo reload`, then select **Refresh**. The row then shows `SSH session: yes (SSH_CONNECTION)`.
+CLI and Hub authentication may differ even though their conversations use the same
+`antigravity-cli` store. Check the Hub's sign-in when the terminal works but native catalogue
+requests report that it is not logged in.

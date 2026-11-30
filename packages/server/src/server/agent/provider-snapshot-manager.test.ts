@@ -1043,6 +1043,7 @@ describe("ProviderSnapshotManager public surface", () => {
     const manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
       providerOverrides: {
+        antigravity: { enabled: false },
         claude: { enabled: false },
         codex: { enabled: false },
         copilot: { enabled: false },
@@ -1053,7 +1054,15 @@ describe("ProviderSnapshotManager public surface", () => {
     try {
       const entries = await manager.listProviders({ cwd: "/tmp/project", wait: true });
       const providers = entries.map((entry) => entry.provider).sort();
-      expect(providers).toEqual(["claude", "codex", "copilot", "omp", "opencode", "pi"]);
+      expect(providers).toEqual([
+        "antigravity",
+        "claude",
+        "codex",
+        "copilot",
+        "omp",
+        "opencode",
+        "pi",
+      ]);
       for (const entry of entries) {
         expect(entry.enabled).toBe(false);
         expect(entry.status).toBe("unavailable");
@@ -1959,17 +1968,13 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
     });
     try {
       const before = manager.getAgentManagerProviderState().clients;
-      for (const provider of ["codex", "claude", "codex-2"]) {
-        expect(
-          await before[provider]!.getCatalogCacheKey?.({ scope: "global", force: false }),
-        ).toBe("host");
-        expect(
-          await before[provider]!.getCatalogCacheKey?.({
-            scope: "workspace",
-            cwd: resolveSnapshotCwd("/project"),
-            force: true,
-          }),
-        ).toBe("host");
+      for (const options of [
+        { scope: "global", force: false },
+        { scope: "workspace", cwd: resolveSnapshotCwd("/project"), force: true },
+      ] satisfies FetchCatalogOptions[]) {
+        const baseKey = await before.codex!.getCatalogCacheKey?.(options);
+        expect(baseKey).toBeTypeOf("string");
+        expect(await before["codex-2"]!.getCatalogCacheKey?.(options)).toBe(baseKey);
       }
       const unchanged = manager.applyMutableProviderConfig(config, { replace: true }).clients;
       expect(unchanged.codex).toBe(before.codex);
@@ -2612,6 +2617,7 @@ describe("ProviderSnapshotManager cwd routing", () => {
 
 describe("provider-owned catalogue identity", () => {
   const disabledProviders = {
+    antigravity: { enabled: false },
     codex: { enabled: false },
     claude: { enabled: false },
     copilot: { enabled: false },
@@ -3447,7 +3453,7 @@ test("result identity covers content, metadata and status while unchanged refres
 });
 
 const PUBLICATION_PROVIDERS = Object.fromEntries(
-  ["claude", "codex", "copilot", "opencode", "pi", "omp"].map((provider) => [
+  ["antigravity", "claude", "codex", "copilot", "opencode", "pi", "omp"].map((provider) => [
     provider,
     { enabled: provider === "codex" },
   ]),

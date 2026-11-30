@@ -1,3 +1,4 @@
+import { AntigravityClient } from "./providers/antigravity/client.js";
 import type { Logger } from "pino";
 import type { ProviderOptions, ToolPolicy } from "@getpaseo/protocol/agent-types";
 
@@ -124,6 +125,8 @@ export interface BuildProviderRegistryOptions {
   providerOverrides?: Record<string, ProviderOverride>;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
   managedProcesses?: ManagedProcessRegistry;
+  managedProcessesReady?: Promise<void>;
+  paseoHome?: string;
   isDev?: boolean;
   ompRuntime?: OmpRuntime;
   openCodeBridge?: OpenCodeBridge;
@@ -131,7 +134,7 @@ export interface BuildProviderRegistryOptions {
 
 interface ProviderClientFactoryOptions extends Pick<
   BuildProviderRegistryOptions,
-  "workspaceGitService" | "managedProcesses" | "ompRuntime"
+  "workspaceGitService" | "managedProcesses" | "managedProcessesReady" | "paseoHome" | "ompRuntime"
 > {
   openCodeBridge?: OpenCodeBridge;
   customProvider?: {
@@ -169,6 +172,7 @@ interface ProviderContract {
 
 // Every built-in provider that starts a local harness honors a wrap; the mock providers start none.
 const PROVIDER_CONTRACTS: Record<string, ProviderContract> = {
+  antigravity: { supportsExactMcpPreapproval: false, supportsLaunchWrap: false },
   claude: { supportsExactMcpPreapproval: true, supportsLaunchWrap: true },
   codex: { supportsExactMcpPreapproval: true, supportsLaunchWrap: true },
   copilot: { supportsExactMcpPreapproval: false, supportsLaunchWrap: true },
@@ -215,6 +219,14 @@ const HUB_E2E_PROVIDER_CONTRACT: ProviderContract = {
 };
 
 const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
+  antigravity: (logger, runtimeSettings, options) =>
+    new AntigravityClient({
+      logger,
+      runtimeSettings,
+      managedProcesses: options?.managedProcesses,
+      ready: options?.managedProcessesReady,
+      paseoHome: options?.paseoHome,
+    }),
   claude: (logger, runtimeSettings) =>
     new ClaudeAgentClient({
       logger,
@@ -896,7 +908,12 @@ function buildResolvedBuiltinProviders(
   runtimeSettings: AgentProviderRuntimeSettingsMap | undefined,
   options: Pick<
     BuildProviderRegistryOptions,
-    "workspaceGitService" | "managedProcesses" | "ompRuntime" | "openCodeBridge"
+    | "workspaceGitService"
+    | "managedProcesses"
+    | "managedProcessesReady"
+    | "paseoHome"
+    | "ompRuntime"
+    | "openCodeBridge"
   >,
   isDev: boolean,
 ): Map<string, ResolvedProvider> {
@@ -919,6 +936,8 @@ function buildResolvedBuiltinProviders(
           factory(logger, settings, {
             workspaceGitService: options.workspaceGitService,
             managedProcesses: options.managedProcesses,
+            managedProcessesReady: options.managedProcessesReady,
+            paseoHome: options.paseoHome,
             ompRuntime: options.ompRuntime,
             openCodeBridge: options.openCodeBridge,
           }),
@@ -933,7 +952,10 @@ function buildResolvedBuiltinProviders(
 function addDerivedProviders(
   resolvedProviders: Map<string, ResolvedProvider>,
   providerOverrides: Record<string, ProviderOverride>,
-  options: Pick<BuildProviderRegistryOptions, "managedProcesses" | "openCodeBridge">,
+  options: Pick<
+    BuildProviderRegistryOptions,
+    "managedProcesses" | "managedProcessesReady" | "paseoHome" | "openCodeBridge"
+  >,
 ): void {
   for (const [providerId, override] of Object.entries(providerOverrides)) {
     if (resolvedProviders.has(providerId) || BUILTIN_PROVIDER_IDS.includes(providerId)) {
@@ -1029,6 +1051,8 @@ function addDerivedProviders(
       createBaseClient: (logger) =>
         baseFactory(logger, mergedRuntimeSettings, {
           managedProcesses: options.managedProcesses,
+          managedProcessesReady: options.managedProcessesReady,
+          paseoHome: options.paseoHome,
           openCodeBridge: options.openCodeBridge,
           customProvider: {
             id: providerId,
@@ -1043,22 +1067,24 @@ function addDerivedProviders(
 
 export function buildProviderRegistry(
   logger: Logger,
-  options?: BuildProviderRegistryOptions,
+  options: BuildProviderRegistryOptions = {},
 ): Record<AgentProvider, ProviderDefinition> {
-  const runtimeSettings = options?.runtimeSettings;
-  const providerOverrides = options?.providerOverrides ?? {};
+  const runtimeSettings = options.runtimeSettings;
+  const providerOverrides = options.providerOverrides ?? {};
   const resolvedProviders = buildResolvedBuiltinProviders(
     providerOverrides,
     runtimeSettings,
     {
-      workspaceGitService: options?.workspaceGitService,
-      managedProcesses: options?.managedProcesses,
-      ompRuntime: options?.ompRuntime,
-      openCodeBridge: options?.openCodeBridge,
+      workspaceGitService: options.workspaceGitService,
+      managedProcesses: options.managedProcesses,
+      managedProcessesReady: options.managedProcessesReady,
+      paseoHome: options.paseoHome,
+      ompRuntime: options.ompRuntime,
+      openCodeBridge: options.openCodeBridge,
     },
-    options?.isDev === true,
+    options.isDev === true,
   );
-  for (const [provider, definition] of Object.entries(options?.pluginProviders ?? {})) {
+  for (const [provider, definition] of Object.entries(options.pluginProviders ?? {})) {
     if (resolvedProviders.has(provider)) {
       throw new Error(`Plugin provider '${provider}' conflicts with a built-in provider`);
     }
@@ -1084,8 +1110,10 @@ export function buildProviderRegistry(
     );
   }
   addDerivedProviders(resolvedProviders, providerOverrides, {
-    managedProcesses: options?.managedProcesses,
-    openCodeBridge: options?.openCodeBridge,
+    managedProcesses: options.managedProcesses,
+    managedProcessesReady: options.managedProcessesReady,
+    paseoHome: options.paseoHome,
+    openCodeBridge: options.openCodeBridge,
   });
 
   return Object.fromEntries(

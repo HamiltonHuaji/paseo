@@ -278,6 +278,8 @@ class FileBackedManagedProcessRegistry implements ManagedProcessRegistry {
       try {
         const inspection = await this.processTable.inspect(entry.record.pid);
         if (inspection.status === "not-found") {
+          await this.reapOrphanedGroup(entry.record);
+          await this.releaseRuntimeDirectory(entry.record);
           await fs.rm(entry.path, { force: true });
           result.dead += 1;
           result.removed += 1;
@@ -311,7 +313,8 @@ class FileBackedManagedProcessRegistry implements ManagedProcessRegistry {
           continue;
         }
 
-        await this.terminateProcess(createPidTarget(entry.record.pid), {
+        const outcome = await this.terminateProcess(createPidTarget(entry.record.pid), {
+          ownsProcessGroup: entry.record.metadata.ownsProcessGroup === true,
           gracefulTimeoutMs: MANAGED_PROCESS_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
           forceTimeoutMs: MANAGED_PROCESS_FORCE_SHUTDOWN_TIMEOUT_MS,
           onForceSignal: () => {
@@ -325,6 +328,9 @@ class FileBackedManagedProcessRegistry implements ManagedProcessRegistry {
             );
           },
         });
+        if (outcome === "kill-timeout")
+          throw new Error("Managed process did not stop; ownership retained");
+        await this.releaseRuntimeDirectory(entry.record);
         await fs.rm(entry.path, { force: true });
         result.terminated += 1;
         result.removed += 1;
@@ -339,6 +345,33 @@ class FileBackedManagedProcessRegistry implements ManagedProcessRegistry {
     }
 
     return result;
+  }
+
+  private async releaseRuntimeDirectory(record: ManagedProcessRecord): Promise<void> {
+    if (record.owner.provider !== "antigravity" || record.owner.kind !== "hub") return;
+    const directory = record.metadata.directory;
+    if (typeof directory !== "string") return;
+    const root = path.resolve(this.directory, "..", "antigravity");
+    if (
+      path.dirname(path.resolve(directory)) !== root ||
+      !path.basename(directory).startsWith("hub-")
+    ) {
+      throw new Error("Refusing to remove an Antigravity runtime directory outside its owned root");
+    }
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+
+  private async reapOrphanedGroup(record: ManagedProcessRecord): Promise<void> {
+    if (record.metadata.ownsProcessGroup !== true) return;
+    const target = createPidTarget(record.pid);
+    target.exitCode = 0;
+    const outcome = await this.terminateProcess(target, {
+      ownsProcessGroup: true,
+      gracefulTimeoutMs: MANAGED_PROCESS_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
+      forceTimeoutMs: MANAGED_PROCESS_FORCE_SHUTDOWN_TIMEOUT_MS,
+    });
+    if (outcome === "kill-timeout")
+      throw new Error("Managed process group did not stop; ownership retained");
   }
 
   private recordPath(id: string): string {

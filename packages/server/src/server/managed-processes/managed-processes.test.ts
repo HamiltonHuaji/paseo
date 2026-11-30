@@ -31,6 +31,70 @@ afterEach(async () => {
 });
 
 describe("managed process registry", () => {
+  test("retains a native Hub record when process-group shutdown times out", async () => {
+    tempHome = await mkdtemp(path.join(tmpdir(), "paseo-managed-processes-"));
+    const processTable = new FakeProcessTable([
+      { pid: 4120, commandLine: "agy --hub", startedAt: "owned-start" },
+    ]);
+    let groupRequested = false;
+    const registry = createManagedProcessRegistry({
+      paseoHome: tempHome,
+      processTable,
+      logger: createTestLogger(),
+      terminateProcess: async (_target, options) => {
+        groupRequested = options.ownsProcessGroup === true;
+        return "kill-timeout";
+      },
+    });
+    const record = await registry.record({
+      owner: { provider: "antigravity", kind: "hub" },
+      pid: 4120,
+      command: "agy",
+      args: ["--hub"],
+      metadata: { ownsProcessGroup: true },
+    });
+    const result = await registry.reapStale();
+    expect(groupRequested).toBe(true);
+    expect(result.errors).toHaveLength(1);
+    expect(result.removed).toBe(0);
+    expect(await registry.list()).toEqual([record]);
+  });
+
+  test("reaps a surviving owned process group after its Hub leader exits", async () => {
+    tempHome = await mkdtemp(path.join(tmpdir(), "paseo-managed-processes-"));
+    let inspections = 0,
+      groupRequested = false;
+    const processTable: ManagedProcessTable = {
+      async inspect(pid) {
+        return inspections++ === 0
+          ? {
+              status: "alive",
+              snapshot: { pid, commandLine: "agy --hub", startedAt: "owned-start" },
+            }
+          : { status: "not-found" };
+      },
+    };
+    const registry = createManagedProcessRegistry({
+      paseoHome: tempHome,
+      processTable,
+      logger: createTestLogger(),
+      terminateProcess: async (target, options) => {
+        groupRequested = target.exitCode === 0 && options.ownsProcessGroup === true;
+        return "killed";
+      },
+    });
+    await registry.record({
+      owner: { provider: "antigravity", kind: "hub" },
+      pid: 4121,
+      command: "agy",
+      args: ["--hub"],
+      metadata: { ownsProcessGroup: true },
+    });
+    expect((await registry.reapStale()).errors).toEqual([]);
+    expect(groupRequested).toBe(true);
+    expect(await registry.list()).toEqual([]);
+  });
+
   test("reaps a validated leftover helper process and deletes its record", async () => {
     tempHome = await mkdtemp(path.join(tmpdir(), "paseo-managed-processes-"));
     const processTable = new FakeProcessTable([
