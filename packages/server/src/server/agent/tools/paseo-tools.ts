@@ -2,6 +2,17 @@ import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
 import type { FinishSubscriptions, FinishRegistration } from "../finish-subscriptions/index.js";
+import type { WorkService } from "../../work-objects/service.js";
+import { createWorkTools } from "../../work-objects/tools.js";
+import type { ExperimentService } from "../../experiments/service.js";
+import {
+  CreateAttemptInputSchema,
+  CreateExperimentInputSchema,
+  UpdateAttemptInputSchema,
+  UpdateExperimentInputSchema,
+  ViewerConfigSchema,
+} from "@getpaseo/protocol/experiments";
+import type { SkillRepositoryService } from "../../skill-repositories/service.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import {
   createHostResolver,
@@ -40,7 +51,11 @@ import {
 } from "../agent-projections.js";
 import { summarizeAgentActivity } from "../activity-curator.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
-import { AgentNotFoundError, ensureAgentLoaded } from "../agent-loading.js";
+import {
+  AgentNotFoundError,
+  ensureAgentLoaded,
+  ensureUnarchivedAgentLoaded,
+} from "../agent-loading.js";
 import { isStoredAgentProviderAvailable } from "../../persistence-hooks.js";
 import {
   archiveByScope,
@@ -65,6 +80,7 @@ import {
   type ScheduleService,
 } from "../../schedule/service.js";
 import {
+  ScheduleCadenceSchema,
   ScheduleRunSchema,
   ScheduleSummarySchema,
   StoredScheduleSchema,
@@ -125,6 +141,8 @@ import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-confi
 import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
 
 export interface PaseoToolHostDependencies {
+  experimentService?: ExperimentService;
+  workService?: WorkService;
   agentMessages?: () => AgentMessageDelivery;
   changeRequestWatches?: ChangeRequestWatches;
   finishSubscriptions?: () => FinishSubscriptions;
@@ -152,6 +170,7 @@ export interface PaseoToolHostDependencies {
   emitWorkspaceUpdatesForWorkspaceIds?: ArchiveDependencies["emitWorkspaceUpdatesForWorkspaceIds"];
   workspaceRegistry?: Pick<WorkspaceRegistry, "get" | "listActive" | "upsert">;
   projectRegistry?: Pick<ProjectRegistry, "get" | "list">;
+  skillRepositoryService?: SkillRepositoryService;
   createDirectoryWorkspace?: (
     cwd: string,
     title?: string | null,
@@ -653,8 +672,39 @@ function createToolCatalog(
     resolveCallerContext,
     logger,
   } = options;
+  const { experimentService, workspaceRegistry } = options;
   const childLogger = logger.child({ module: "agent", component: "paseo-tool-catalog" });
   const callerContext = callerAgentId ? (resolveCallerContext?.(callerAgentId) ?? null) : null;
+  const getSkillRepositoryOrigin = (): object | null =>
+    callerAgentId ? (options.skillRepositoryService?.getTurnOrigin(callerAgentId) ?? null) : null;
+
+  const resolveCallerProjectId = async (): Promise<string> => {
+    if (!callerAgentId) throw new Error("Experiment tools require an agent-scoped caller");
+    if (!workspaceRegistry) throw new Error("Workspace registry unavailable");
+    const caller = await agentStorage.get(callerAgentId);
+    if (!caller?.workspaceId) throw new Error("Caller agent has no Paseo workspace");
+    const workspace = await workspaceRegistry.get(caller.workspaceId);
+    if (!workspace) throw new Error(`Workspace ${caller.workspaceId} not found`);
+    return workspace.projectId;
+  };
+
+  const requireExperimentService = (): ExperimentService => {
+    if (!experimentService) throw new Error("Experiment service unavailable");
+    return experimentService;
+  };
+
+  const experimentToolResult = (value: Record<string, unknown>): PaseoToolResult => {
+    const valid = ensureValidJson(value);
+    return {
+      content: [{ type: "text", text: JSON.stringify(valid, null, 2) }],
+      structuredContent: valid,
+    };
+  };
+
+  const touchExperiment = async (experiment: string, attempt: string | null): Promise<void> => {
+    if (!callerAgentId) return;
+    await agentStorage.touchExperiment(callerAgentId, experiment, attempt);
+  };
 
   const parseToolInput = async (tool: PaseoToolDefinition, input: unknown): Promise<unknown> => {
     const inputSchema = tool.inputSchema;
@@ -828,6 +878,90 @@ function createToolCatalog(
       handler: handler as PaseoToolDefinition["handler"],
     });
   };
+
+  if (options.skillRepositoryService) {
+    const service = options.skillRepositoryService;
+    registerTool(
+      "list_skill_repositories",
+      {
+        title: "List subscribed skill repositories",
+        description: "List this daemon's Git-backed skill checkouts and their receive policy.",
+        inputSchema: {},
+      },
+      async () => ({
+        content: [],
+        structuredContent: ensureValidJson({
+          repositories: await Promise.all(
+            service.list().map(async (subscription) => {
+              const status = await service.status(subscription.repositoryId);
+              return {
+                repositoryId: subscription.repositoryId,
+                label: subscription.label,
+                checkoutPath: status.checkoutPath,
+                branch: subscription.branch,
+                initialized: status.localHead !== null,
+                autoReceive: subscription.autoReceive,
+                agentPublishAllowed: subscription.agentPublishAllowed,
+              };
+            }),
+          ),
+        }),
+      }),
+    );
+    registerTool(
+      "get_skill_repository_status",
+      {
+        title: "Get skill repository status",
+        description:
+          "Inspect local and last-fetched Git state for one subscribed skill repository.",
+        inputSchema: { repositoryId: z.string().min(1) },
+      },
+      async ({ repositoryId }) => ({
+        content: [],
+        structuredContent: ensureValidJson({ ...(await service.status(repositoryId)) }),
+      }),
+    );
+    registerTool(
+      "fetch_skill_repository",
+      {
+        title: "Fetch skill repository",
+        description: "Ask a connected capable client to fetch a subscribed skill repository.",
+        inputSchema: { repositoryId: z.string().min(1), allowRewrite: z.boolean().optional() },
+      },
+      async ({ repositoryId, allowRewrite }) => ({
+        content: [],
+        structuredContent: ensureValidJson({
+          ...(await service.fetch(
+            repositoryId,
+            callerAgentId ? service.getTurnOrigin(callerAgentId) : null,
+            allowRewrite ?? false,
+          )),
+        }),
+      }),
+    );
+    registerTool(
+      "publish_skill_repository",
+      {
+        title: "Publish skill repository commit",
+        description:
+          "Publish the committed checkout HEAD through an eligible client, or queue it locally.",
+        inputSchema: { repositoryId: z.string().min(1), expectedHead: z.string().min(1) },
+      },
+      async ({ repositoryId, expectedHead }) => {
+        if (!callerAgentId) throw new Error("Publication requires an agent-scoped tool session");
+        return {
+          content: [],
+          structuredContent: ensureValidJson({
+            ...(await service.publish(
+              repositoryId,
+              expectedHead,
+              service.getTurnOrigin(callerAgentId),
+            )),
+          }),
+        };
+      },
+    );
+  }
   const toCatalog = (): PaseoToolCatalog => ({
     tools,
     getTool(name: string): PaseoToolDefinition | undefined {
@@ -1713,6 +1847,12 @@ function createToolCatalog(
           detached: resolvedArgs.detached,
           callerAgentId,
           callerContext,
+          onCreated: ({ agentId }) => {
+            options.skillRepositoryService?.setTurnOrigin(
+              agentId,
+              callerAgentId ? options.skillRepositoryService.getTurnOrigin(callerAgentId) : null,
+            );
+          },
         },
       );
 
@@ -2036,6 +2176,7 @@ function createToolCatalog(
       if (callerAgentId && !agentManager.getAgent(agentId) && !(await agentStorage.get(agentId))) {
         throw new PaseoToolInputError(`Agent ${agentId} not found`);
       }
+      const promptOrigin = getSkillRepositoryOrigin();
       const notifying = Boolean(callerAgentId && notifyOnFinish);
       const notification =
         notifying && callerAgentId
@@ -2047,8 +2188,15 @@ function createToolCatalog(
                 .register({ childAgentId: agentId, callerAgentId }, true);
             })()
           : undefined;
-      function confirmDispatch(_disposition: PromptDispatchDisposition): void {
+      function confirmDispatch(disposition: PromptDispatchDisposition): void {
         notification?.accept();
+        if (disposition === "turn_started") {
+          options.skillRepositoryService?.setTurnOrigin(
+            agentId,
+            promptOrigin,
+            agentManager.getAgent(agentId)?.activeForegroundTurnId ?? undefined,
+          );
+        }
       }
       function rejectNotification(): void {
         void notification
@@ -2903,6 +3051,60 @@ function createToolCatalog(
   );
 
   registerTool(
+    "list_heartbeats",
+    {
+      title: "List heartbeats",
+      description: "List the heartbeats that wake up this session.",
+      inputSchema: {},
+      outputSchema: { heartbeats: z.array(ScheduleSummarySchema) },
+    },
+    async () => {
+      if (!scheduleService) {
+        throw new Error("Schedule service is not configured");
+      }
+      if (!callerAgentId) {
+        throw new PaseoToolInputError("Heartbeat operations require an agent-scoped session");
+      }
+      resolveCallerAgent();
+      const heartbeats = (await scheduleService.list())
+        .filter(
+          (schedule) =>
+            schedule.target.type === "agent" && schedule.target.agentId === callerAgentId,
+        )
+        .map(toScheduleSummary);
+      return { content: [], structuredContent: ensureValidJson({ heartbeats }) };
+    },
+  );
+
+  registerTool(
+    "update_heartbeat",
+    {
+      title: "Update heartbeat",
+      description: "Edit one of this session's heartbeats in place. Omitted fields stay unchanged.",
+      inputSchema: z.strictObject({
+        id: z.string().min(1),
+        prompt: z.string().trim().min(1).optional(),
+        name: z.string().trim().min(1).nullable().optional(),
+        cadence: ScheduleCadenceSchema.optional(),
+        maxRuns: z.number().int().positive().nullable().optional(),
+        expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+      }),
+      outputSchema: ScheduleSummarySchema.shape,
+    },
+    async (input: UpdateScheduleInput) => {
+      if (!scheduleService) {
+        throw new Error("Schedule service is not configured");
+      }
+      await requireCallerHeartbeat(input.id);
+      const schedule = await runScheduleAction(() => scheduleService.update(input));
+      return {
+        content: [],
+        structuredContent: ensureValidJson(toScheduleSummary(schedule)),
+      };
+    },
+  );
+
+  registerTool(
     "delete_heartbeat",
     {
       title: "Delete heartbeat",
@@ -3328,13 +3530,13 @@ function createToolCatalog(
       },
     },
     async ({ agentId, limit }) => {
-      await ensureAgentLoaded(agentId, {
+      const snapshot = await ensureAgentLoaded(agentId, {
         agentManager,
         agentStorage,
+        purpose: "history",
         logger: childLogger,
       });
       const timeline = agentManager.getTimeline(agentId);
-      const snapshot = agentManager.getAgent(agentId);
 
       return {
         content: [],
@@ -3421,6 +3623,11 @@ function createToolCatalog(
       },
     },
     async ({ agentId, requestId, response }) => {
+      await ensureUnarchivedAgentLoaded(agentId, {
+        agentManager,
+        agentStorage,
+        logger: childLogger,
+      });
       await respondToAgentPermission({
         agentManager,
         agentId,
@@ -3443,6 +3650,195 @@ function createToolCatalog(
     builtinNames,
     policy: options.paseoToolPolicy,
   });
+  function registerWorkDomainTools() {
+    if (scope === "agent" && options.workService) {
+      for (const tool of createWorkTools({
+        service: options.workService,
+        projectId: resolveCallerProjectId,
+        callerAgentId,
+      })) {
+        registerTool(tool.name, tool, tool.handler);
+      }
+    }
+
+    if (scope === "agent" && experimentService) {
+      registerTool(
+        "list_experiments",
+        {
+          title: "List experiments",
+          description:
+            "List project Experiments in the returned experiments array. Goal values are names, not internal IDs.",
+          inputSchema: z.object({
+            goal: z.string().min(1).optional(),
+            includeClosed: z.boolean().optional(),
+            includeArchived: z.boolean().optional(),
+          }),
+        },
+        async (input) => {
+          const projectId = await resolveCallerProjectId();
+          return experimentToolResult({
+            experiments: await requireExperimentService().list(projectId, {
+              ...input,
+              includeClosed: input.includeClosed ?? false,
+              includeArchived: input.includeArchived ?? false,
+            }),
+          });
+        },
+      );
+
+      registerTool(
+        "get_experiment",
+        {
+          title: "Get experiment",
+          description: "Get one Experiment and all of its Attempts.",
+          inputSchema: z.object({ experiment: z.string() }),
+        },
+        async ({ experiment }) =>
+          experimentToolResult(
+            await requireExperimentService().get(await resolveCallerProjectId(), experiment),
+          ),
+      );
+
+      registerTool(
+        "create_experiment",
+        {
+          title: "Create experiment",
+          description:
+            "Create an Experiment intent. Omit nullable fields to keep their null initial value; use basedOn for lineage.",
+          inputSchema: CreateExperimentInputSchema,
+        },
+        async (input) => {
+          const experiment = await requireExperimentService().createExperiment(
+            await resolveCallerProjectId(),
+            input,
+          );
+          await touchExperiment(experiment.id, null);
+          return experimentToolResult(experiment);
+        },
+      );
+
+      registerTool(
+        "update_experiment",
+        {
+          title: "Update experiment",
+          description:
+            "Patch an Experiment. Omitted fields stay unchanged and null clears a nullable field. Setting conclusion closes it.",
+          inputSchema: UpdateExperimentInputSchema,
+        },
+        async (input) => {
+          const experiment = await requireExperimentService().updateExperiment(
+            await resolveCallerProjectId(),
+            input,
+          );
+          await touchExperiment(experiment.id, null);
+          return experimentToolResult(experiment);
+        },
+      );
+
+      registerTool(
+        "create_attempt",
+        {
+          title: "Create attempt",
+          description:
+            "Create one concrete probe, run, retry, evaluation, or deployment. A retry is a new Attempt.",
+          inputSchema: CreateAttemptInputSchema.omit({ progressPlan: true }),
+        },
+        async (input) => {
+          const attempt = await requireExperimentService().createAttempt(
+            await resolveCallerProjectId(),
+            input,
+          );
+          await touchExperiment(attempt.experiment, attempt.id);
+          return experimentToolResult(attempt);
+        },
+      );
+
+      registerTool(
+        "update_attempt",
+        {
+          title: "Update attempt",
+          description:
+            "Patch Attempt metadata or record its result. Do not report lifecycle state or timestamps.",
+          inputSchema: UpdateAttemptInputSchema.omit({ progressPlan: true }),
+        },
+        async (input) => {
+          const attempt = await requireExperimentService().updateAttempt(
+            await resolveCallerProjectId(),
+            input,
+          );
+          await touchExperiment(attempt.experiment, attempt.id);
+          return experimentToolResult(attempt);
+        },
+      );
+
+      registerTool(
+        "get_experiment_storage",
+        {
+          title: "Get experiment storage",
+          description:
+            "Resolve a daemon-allocated shared, Experiment, or Attempt storage directory. Do not construct blob paths.",
+          inputSchema: z.discriminatedUnion("scope", [
+            z.object({ scope: z.literal("shared") }),
+            z.object({ scope: z.literal("experiment"), experiment: z.string() }),
+            z.object({ scope: z.literal("attempt"), attempt: z.string() }),
+          ]),
+        },
+        async (input) =>
+          experimentToolResult({
+            path: await requireExperimentService().resolveStorage(
+              await resolveCallerProjectId(),
+              input,
+            ),
+          }),
+      );
+
+      const viewerTargetSchema = z.union([
+        z.object({ experiment: z.string(), viewer: ViewerConfigSchema.nullable() }),
+        z.object({ attempt: z.string(), viewer: ViewerConfigSchema.nullable() }),
+      ]);
+      registerTool(
+        "configure_experiment_viewers",
+        {
+          title: "Configure experiment viewers",
+          description:
+            "Set one Experiment or Attempt viewer. Null restores inheritance; an empty config disables viewers.",
+          inputSchema: viewerTargetSchema,
+        },
+        async (input) => {
+          const target =
+            "experiment" in input ? { experiment: input.experiment } : { attempt: input.attempt };
+          return experimentToolResult({
+            viewer: await requireExperimentService().configureViewer(
+              await resolveCallerProjectId(),
+              target,
+              input.viewer,
+            ),
+          });
+        },
+      );
+
+      registerTool(
+        "resolve_experiment_viewers",
+        {
+          title: "Resolve experiment viewers",
+          description: "Resolve inherited static viewer entries for one Experiment or Attempt.",
+          inputSchema: z.union([
+            z.object({ experiment: z.string() }),
+            z.object({ attempt: z.string() }),
+          ]),
+        },
+        async (target) =>
+          experimentToolResult({
+            entries: await requireExperimentService().resolveViewers(
+              await resolveCallerProjectId(),
+              target,
+            ),
+          }),
+      );
+    }
+  }
+  registerWorkDomainTools();
+
   return toCatalog();
 }
 

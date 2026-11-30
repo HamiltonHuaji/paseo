@@ -142,7 +142,7 @@ function ClientHostListRow({
 
   let summary: string | undefined;
   if (status === "online") {
-    summary = formatDaemonVersion(serverInfo?.version ?? null);
+    summary = formatDaemonVersion(serverInfo?.distribution?.version ?? serverInfo?.version ?? null);
   } else if (status === "offline" || status === "error") {
     summary = t("settings.about.offline");
   }

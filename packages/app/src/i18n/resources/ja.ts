@@ -1,3 +1,5 @@
+import { sessionCanvas } from "./session-canvas";
+import { heartbeatSettings } from "./heartbeat-settings";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -7,6 +9,17 @@ export const ja: TranslationResources = {
     empty: "結果がありません",
     failed: "検索に失敗しました: {{message}}",
   },
+  boardCanvas: {
+    zoomOut: "縮小",
+    zoomIn: "拡大",
+    zoomLevel: "倍率：{{value}}",
+    zoomHint: "スクロールで移動 · Ctrl+スクロールでズーム",
+    actualSize: "実際のサイズ (100%)",
+    fitAll: "全体を表示",
+    fitSelection: "選択項目を表示",
+  },
+  sessionCanvas: sessionCanvas["ja"],
+  heartbeats: heartbeatSettings["ja"],
   paneFind: {
     connectionFailure:
       "このチャットを検索できませんでした。ホストへの接続を確認して再試行してください。",
@@ -359,9 +372,15 @@ export const ja: TranslationResources = {
       copyMessage: "メッセージをコピー",
       forkMenu: "メッセージをフォーク",
       turnStats: "ターンの統計",
+      forkImplementationNative: "ネイティブ会話フォーク",
+      forkImplementationCopiedContext: "チャット履歴をコピー",
       forkInNewTab: "新しいタブにフォーク",
       forkInNewWorkspace: "新しいワークスペースにフォーク",
       forkUnavailable: "これを使用するにはホストを更新してください。",
+      forkNativeUnavailable:
+        "Codex 会話をネイティブにフォークするには、Paseo クライアントとホストを更新してください。",
+      forkWaitForTurn: "現在のターンが完了してからフォークしてください。",
+      forkSameHost: "Codex のネイティブフォークは元のホスト上に作成する必要があります。",
       forkMissingWorkspace: "このエージェントはワークスペース内にありません。",
       forkFailed: "チャットのフォークに失敗しました",
       openFile: "ファイルを開く",
@@ -462,6 +481,8 @@ export const ja: TranslationResources = {
       all: "すべて",
     },
     status: {
+      importCopy: en.importSession.status.importCopy,
+      retryImport: en.importSession.status.retryImport,
       connectHost: "セッションをインポートするにはホストに接続してください",
       updateHost: "セッションをインポートするにはホストを更新してください。",
       noProviders: "インポート可能なプロバイダーが有効になっていません。",
@@ -578,6 +599,7 @@ export const ja: TranslationResources = {
       },
       errors: {
         failedToListDirectory: "ディレクトリの一覧取得に失敗しました",
+        outsideWorkspace: "このファイルはワークスペースのファイルツリー外にあります。",
         createFailed: "エントリの作成に失敗しました",
         renameFailed: "エントリの名前変更に失敗しました",
         duplicateFailed: "エントリの複製に失敗しました",
@@ -717,7 +739,10 @@ export const ja: TranslationResources = {
         copyAgentId: "エージェントIDをコピー",
         copyTerminalId: "ターミナルIDをコピー",
         copyFilePath: "ファイルパスをコピー",
+        revealInExplorer: "ファイルエクスプローラーで表示",
         rename: "名前を変更",
+        moveToStart: "一番上へ移動",
+        moveToEnd: "一番下へ移動",
         closeAbove: "上のタブを閉じる",
         closeBelow: "下のタブを閉じる",
         closeLeft: "左のタブを閉じる",
@@ -1612,6 +1637,7 @@ export const ja: TranslationResources = {
         idle: "更新ステータスはまだ確認されていません。",
       },
       installError: "デスクトップアプリの更新をインストールできません。",
+      official: { switchFailed: "Unable to switch to the official Paseo build." },
       callout: {
         downloadingTitle: "更新をダウンロード中",
         installingTitle: "更新をインストール中",
@@ -2164,6 +2190,7 @@ export const ja: TranslationResources = {
       parentAgent: "親エージェント",
       openParent: "親を開く",
     },
+    executionUnknown: "実行状態は不明",
     title: "サブエージェント",
     pillLabelOne: "サブエージェント 1 件",
     pillLabelMany: "サブエージェント {{count}} 件",
@@ -2420,6 +2447,7 @@ export const ja: TranslationResources = {
     },
   },
   settings: {
+    skillRepos: en.settings.skillRepos,
     title: "設定",
     loading: "設定を読み込み中...",
     groups: {
@@ -2456,6 +2484,7 @@ export const ja: TranslationResources = {
       permissions: "権限",
       diagnostics: "診断",
       about: "アプリ情報",
+      skillRepositories: en.settings.sections.skillRepositories,
     },
     clientHosts: {
       title: "保存済みホスト",
@@ -2658,18 +2687,8 @@ export const ja: TranslationResources = {
       },
       defaultSend: {
         label: "デフォルトの送信",
-        descriptions: {
-          interrupt: "エージェント実行中、Enterで中断します。Command/Ctrl+Enterでキューに追加。",
-          steer:
-            "エージェント実行中、Enterで現在のターンに指示を送ります。Command/Ctrl+Enterでキューに追加。",
-          queue: "エージェント実行中、Enterでキューに追加します。Command/Ctrl+Enterで送信。",
-        },
-        commandEnterDescriptions: {
-          interrupt: "エージェント実行中、{{modifier}}+Enterで中断します。Enterで改行します。",
-          steer:
-            "エージェント実行中、{{modifier}}+Enterで現在のターンに指示を送ります。Enterで改行します。",
-          queue: "エージェント実行中、{{modifier}}+Enterでキューに追加します。Enterで改行します。",
-        },
+        descriptions: en.settings.general.defaultSend.descriptions,
+        commandEnterDescriptions: en.settings.general.defaultSend.commandEnterDescriptions,
         options: {
           interrupt: "中断",
           steer: "指示",
@@ -2777,6 +2796,14 @@ export const ja: TranslationResources = {
       },
       updates: {
         label: "アプリの更新",
+        forkLabel: "Fork updates",
+        android: {
+          available: "Signed APK {{version}} is available.",
+          latest: "This device is up to date at {{version}}.",
+          unavailable: "Fork APK release status is unavailable.",
+          checkFailed: "Unable to check the fork APK release.",
+          download: "Download APK",
+        },
         readyToInstall: "インストール準備完了: {{version}}",
         downloadTitle: "デスクトップの更新をダウンロード",
         downloadMessage: "このコンピューターにPaseoの更新をダウンロードしてインストールします",
@@ -2794,6 +2821,22 @@ export const ja: TranslationResources = {
         checking: "確認中...",
         alertTitle: "エラー",
         alertMessage: "更新確認ダイアログを開けません。",
+        official: {
+          label: "Official Paseo",
+          checking: "Checking official releases...",
+          newerAvailable:
+            "This fork is based on {{baseVersion}}; official {{latestVersion}} is available.",
+          latest: "This fork is based on the latest official release, {{version}}.",
+          unavailable: "Official release status is unavailable.",
+          check: "Check official",
+          viewRelease: "View release",
+          switchTo: "Switch to {{version}}",
+          switching: "Switching...",
+          switchTitle: "Switch to official Paseo?",
+          switchMessage:
+            "This will stop running agents and terminal sessions, then replace this fork with the official build. Returning to the fork requires manually installing it from HamiltonHuaji/paseo Releases.",
+          switchConfirm: "Switch to official",
+        },
       },
     },
     appearance: {
@@ -2810,6 +2853,11 @@ export const ja: TranslationResources = {
           pureBlack: "ピュアブラック",
           auto: "システム",
         },
+      },
+      workspaceTabs: {
+        title: "ワークスペースタブ",
+        description: "広いペインでは左側、狭いペインでは自動的に上部へ戻ります",
+        options: { top: "上", left: "左" },
       },
       detailLevel: {
         title: "詳細レベル",
@@ -3280,6 +3328,18 @@ export const ja: TranslationResources = {
           confirmMessage:
             "これによりデーモンが最新バージョンに更新され、再起動されます。実行中のエージェントは一時的に中断されます。",
           updating: "更新中...",
+          clientDownloadHint:
+            "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
+          managedHint:
+            "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          phaseUploading: "Sending package",
+          phaseVerifying: "Checking package",
+          clientDownloading: "Downloading on this computer",
+          cancelling: "Stopping update process…",
+          cancelled: "Update cancelled. You can retry.",
+          downloadOnHost: "Download on host",
+          downloadOnClient: "Download on this computer",
+          resumeUpload: "Resume upload",
           phaseStarting: "更新を準備中...",
           phaseDownloading: "パッケージをダウンロード中...",
           phaseInstalling: "インストール中...",

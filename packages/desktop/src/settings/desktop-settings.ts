@@ -92,13 +92,11 @@ const MigrationsSchema = z
     daemonStopOnQuitDefaultApplied: false,
   }));
 
-const PersistedDocumentSchema = z
-  .looseObject({
-    version: z.literal(1).catch(1),
-    settings: DesktopSettingsSchema,
-    migrations: MigrationsSchema,
-  })
-  .catch(() => buildDefaultDocument());
+const PersistedDocumentSchema = z.looseObject({
+  version: z.literal(1).default(1),
+  settings: DesktopSettingsSchema,
+  migrations: MigrationsSchema,
+});
 
 type StoredDesktopSettings = z.output<typeof DesktopSettingsSchema>;
 type PersistedDesktopSettingsDocument = z.output<typeof PersistedDocumentSchema>;
@@ -238,8 +236,9 @@ function hasLegacyRendererOwnedPatch(patch: DesktopSettingsPatch): boolean {
   return patch.releaseChannel !== undefined || patch.daemon?.manageBuiltInDaemon !== undefined;
 }
 
-function coerceDocument(input: unknown): PersistedDesktopSettingsDocument {
-  const document = PersistedDocumentSchema.parse(input);
+function coerceDocument(
+  document: PersistedDesktopSettingsDocument,
+): PersistedDesktopSettingsDocument {
   if (document.migrations.daemonStopOnQuitDefaultApplied) {
     return document;
   }
@@ -255,6 +254,23 @@ function coerceDocument(input: unknown): PersistedDesktopSettingsDocument {
     },
     migrations: { ...document.migrations, daemonStopOnQuitDefaultApplied: true },
   };
+}
+
+function mergeDocumentEdits(raw: unknown, before: unknown, after: unknown): unknown {
+  if (Object.is(before, after)) return raw;
+  if (!isRecord(raw) || !isRecord(before) || !isRecord(after)) return after;
+  const next = { ...raw };
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (!Object.hasOwn(after, key)) delete next[key];
+    else
+      Object.defineProperty(next, key, {
+        value: mergeDocumentEdits(raw[key], before[key], after[key]),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+  }
+  return next;
 }
 
 export function createDesktopSettingsStore({
@@ -273,6 +289,49 @@ export function createDesktopSettingsStore({
       () => undefined,
     );
     return result;
+  }
+
+  let snapshot: { raw: unknown; view: PersistedDesktopSettingsDocument } | null = null;
+  let persistQueue: Promise<void> = Promise.resolve();
+
+  async function persistDocument(
+    document: PersistedDesktopSettingsDocument,
+    explicitPatch?: DesktopSettingsPatch,
+  ): Promise<void> {
+    const write = async () => {
+      let raw = snapshot ? mergeDocumentEdits(snapshot.raw, snapshot.view, document) : document;
+      if (explicitPatch && isRecord(raw)) {
+        const settings = isRecord(raw.settings) ? raw.settings : {};
+        raw = {
+          ...raw,
+          settings: {
+            ...settings,
+            ...explicitPatch,
+            ...(explicitPatch.notifications && {
+              notifications: {
+                ...(isRecord(settings.notifications) ? settings.notifications : {}),
+                ...explicitPatch.notifications,
+              },
+            }),
+            ...(explicitPatch.daemon && {
+              daemon: {
+                ...(isRecord(settings.daemon) ? settings.daemon : {}),
+                ...explicitPatch.daemon,
+              },
+            }),
+          },
+        };
+      }
+      await mkdir(userDataPath, { recursive: true });
+      const tempFilePath = `${filePath}.tmp.${process.pid}.${randomUUID()}`;
+      await writeFile(tempFilePath, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
+      await rename(tempFilePath, filePath);
+      cachedDocument = document;
+      snapshot = { raw, view: document };
+    };
+    const queued = persistQueue.then(write, write);
+    persistQueue = queued.catch(() => undefined);
+    await queued;
   }
 
   async function writeDocument(document: PersistedDesktopSettingsDocument): Promise<void> {
@@ -299,19 +358,35 @@ export function createDesktopSettingsStore({
       await writeDocument(document);
       return document;
     }
-    const document = coerceDocument(JSON.parse(raw));
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(raw);
+    } catch {
+      throw new Error(
+        "Cannot read desktop-settings.json: invalid JSON; original data was retained",
+      );
+    }
+    if (!isRecord(decoded)) throw new Error("Invalid desktop-settings.json document");
+    for (const container of [decoded.settings, decoded.migrations]) {
+      if (container !== undefined && !isRecord(container)) {
+        throw new Error("Unsupported desktop-settings.json document; original data was retained");
+      }
+    }
+    if (isRecord(decoded.settings)) {
+      for (const container of [decoded.settings.notifications, decoded.settings.daemon]) {
+        if (container !== undefined && !isRecord(container)) {
+          throw new Error("Unsupported desktop-settings.json settings; original data was retained");
+        }
+      }
+    }
+    const parsed = PersistedDocumentSchema.safeParse(decoded);
+    if (!parsed.success) {
+      throw new Error("Unsupported desktop-settings.json version; original data was retained");
+    }
+    const document = coerceDocument(parsed.data);
+    snapshot = { raw: decoded, view: parsed.data };
     cachedDocument = document;
     return document;
-  }
-
-  async function initializeLegacyRendererMigrationUnlocked(): Promise<PersistedDesktopSettingsDocument> {
-    try {
-      return await loadDocumentUnlocked();
-    } catch {
-      const document = buildDefaultDocument();
-      await writeDocument(document);
-      return document;
-    }
   }
 
   return {
@@ -330,39 +405,43 @@ export function createDesktopSettingsStore({
         const current = await loadDocumentUnlocked();
         const coercedPatch = coerceDesktopSettingsPatch(patch);
         const next = mergeDesktopSettings(current.settings, coercedPatch);
-        await writeDocument({
-          ...current,
-          settings: next,
-          migrations: {
-            ...current.migrations,
-            legacyRendererSettingsImported:
-              current.migrations.legacyRendererSettingsImported ||
-              hasLegacyRendererOwnedPatch(coercedPatch),
+        await persistDocument(
+          {
+            ...current,
+            settings: next,
+            migrations: {
+              ...current.migrations,
+              legacyRendererSettingsImported:
+                current.migrations.legacyRendererSettingsImported ||
+                hasLegacyRendererOwnedPatch(coercedPatch),
+            },
           },
-        });
+          coercedPatch,
+        );
         return toDesktopSettings(next);
       });
     },
 
     async migrateLegacyRendererSettings(legacySettings: unknown): Promise<DesktopSettings> {
       return enqueueOperation(async () => {
-        const current = await initializeLegacyRendererMigrationUnlocked();
+        const current = await loadDocumentUnlocked();
         if (current.migrations.legacyRendererSettingsImported) {
           return toDesktopSettings(current.settings);
         }
 
-        const next = mergeDesktopSettings(
-          current.settings,
-          pickDesktopSettingsFromLegacyRendererSettings(legacySettings),
-        );
-        await writeDocument({
-          ...current,
-          settings: next,
-          migrations: {
-            ...current.migrations,
-            legacyRendererSettingsImported: true,
+        const patch = pickDesktopSettingsFromLegacyRendererSettings(legacySettings);
+        const next = mergeDesktopSettings(current.settings, patch);
+        await persistDocument(
+          {
+            ...current,
+            settings: next,
+            migrations: {
+              ...current.migrations,
+              legacyRendererSettingsImported: true,
+            },
           },
-        });
+          patch,
+        );
         return toDesktopSettings(next);
       });
     },

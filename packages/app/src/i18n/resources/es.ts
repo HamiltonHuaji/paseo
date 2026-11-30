@@ -1,3 +1,5 @@
+import { sessionCanvas } from "./session-canvas";
+import { heartbeatSettings } from "./heartbeat-settings";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -7,6 +9,17 @@ export const es: TranslationResources = {
     empty: "Sin resultados",
     failed: "La búsqueda falló: {{message}}",
   },
+  boardCanvas: {
+    zoomOut: "Alejar",
+    zoomIn: "Acercar",
+    zoomLevel: "Zoom: {{value}}",
+    zoomHint: "Desplaza para mover · Ctrl+desplazamiento para zoom",
+    actualSize: "Tamaño real (100%)",
+    fitAll: "Ajustar todo",
+    fitSelection: "Ajustar selección",
+  },
+  sessionCanvas: sessionCanvas["es"],
+  heartbeats: heartbeatSettings["es"],
   paneFind: {
     connectionFailure:
       "No se pudo buscar en este chat. Comprueba la conexión con el host y vuelve a intentarlo.",
@@ -359,9 +372,15 @@ export const es: TranslationResources = {
       copyMessage: "Copiar mensaje",
       forkMenu: "Bifurcar mensaje",
       turnStats: "Estadísticas del turno",
+      forkImplementationNative: "Bifurcación nativa de la conversación",
+      forkImplementationCopiedContext: "Copia el historial del chat",
       forkInNewTab: "Bifurcar en una pestaña nueva",
       forkInNewWorkspace: "Bifurcar en un espacio de trabajo nuevo",
       forkUnavailable: "Actualiza el host para usar esto.",
+      forkNativeUnavailable:
+        "Actualiza el cliente y el host de Paseo para bifurcar conversaciones de Codex.",
+      forkWaitForTurn: "Espera a que termine el turno actual antes de bifurcar.",
+      forkSameHost: "Una bifurcación nativa de Codex debe permanecer en el host de origen.",
       forkMissingWorkspace: "Este agente no está en un espacio de trabajo.",
       forkFailed: "No se pudo bifurcar el chat",
       openFile: "Abrir archivo",
@@ -462,6 +481,8 @@ export const es: TranslationResources = {
       all: "Todo",
     },
     status: {
+      importCopy: en.importSession.status.importCopy,
+      retryImport: en.importSession.status.retryImport,
       connectHost: "Conéctese a un host para importar sesiones",
       updateHost: "Actualice el host para importar sesiones.",
       noProviders: "No hay proveedores importables habilitados.",
@@ -578,6 +599,7 @@ export const es: TranslationResources = {
       },
       errors: {
         failedToListDirectory: "No se pudo listar el directorio",
+        outsideWorkspace: "Este archivo está fuera del árbol de archivos del espacio de trabajo.",
         createFailed: "No se pudo crear la entrada",
         renameFailed: "No se pudo renombrar la entrada",
         duplicateFailed: "No se pudo duplicar la entrada",
@@ -717,7 +739,10 @@ export const es: TranslationResources = {
         copyAgentId: "Copiar ID del agente",
         copyTerminalId: "Copiar ID del terminal",
         copyFilePath: "Copy file path",
+        revealInExplorer: "Mostrar en el explorador de archivos",
         rename: "Rebautizar",
+        moveToStart: "Mover arriba del todo",
+        moveToEnd: "Mover abajo del todo",
         closeAbove: "Cerrar pestañas arriba",
         closeBelow: "Cerrar pestañas a continuación",
         closeLeft: "Cerrar pestañas a la izquierda",
@@ -1637,6 +1662,7 @@ export const es: TranslationResources = {
         idle: "El estado de la actualización aún no se ha comprobado.",
       },
       installError: "No se puede instalar la actualización de la aplicación de escritorio.",
+      official: { switchFailed: "Unable to switch to the official Paseo build." },
       callout: {
         downloadingTitle: "Descargando actualización",
         installingTitle: "Instalando actualización",
@@ -2197,6 +2223,7 @@ export const es: TranslationResources = {
       parentAgent: "Agente padre",
       openParent: "Abrir padre",
     },
+    executionUnknown: "Estado de ejecución desconocido",
     title: "Subagentes",
     pillLabelOne: "1 subagente",
     pillLabelMany: "{{count}} subagentes",
@@ -2451,6 +2478,7 @@ export const es: TranslationResources = {
     },
   },
   settings: {
+    skillRepos: en.settings.skillRepos,
     title: "Ajustes",
     loading: "Cargando configuración...",
     groups: {
@@ -2487,6 +2515,7 @@ export const es: TranslationResources = {
       permissions: "Permisos",
       diagnostics: "Diagnóstico",
       about: "Acerca de",
+      skillRepositories: en.settings.sections.skillRepositories,
     },
     clientHosts: {
       title: "Hosts guardados",
@@ -2692,22 +2721,8 @@ export const es: TranslationResources = {
       },
       defaultSend: {
         label: "Envío predeterminado",
-        descriptions: {
-          interrupt:
-            "Cuando el agente se está ejecutando, Enter interrumpe. Command/Ctrl+Enter pone en cola.",
-          steer:
-            "Cuando el agente se está ejecutando, Enter dirige el turno activo. Command/Ctrl+Enter pone en cola.",
-          queue:
-            "Cuando el agente se está ejecutando, Enter pone en cola. Command/Ctrl+Enter envía.",
-        },
-        commandEnterDescriptions: {
-          interrupt:
-            "Cuando el agente se está ejecutando, {{modifier}}+Enter interrumpe. Enter inserta una línea nueva.",
-          steer:
-            "Cuando el agente se está ejecutando, {{modifier}}+Enter dirige el turno activo. Enter inserta una línea nueva.",
-          queue:
-            "Cuando el agente se está ejecutando, {{modifier}}+Enter pone en cola. Enter inserta una línea nueva.",
-        },
+        descriptions: en.settings.general.defaultSend.descriptions,
+        commandEnterDescriptions: en.settings.general.defaultSend.commandEnterDescriptions,
         options: {
           interrupt: "Interrumpir",
           steer: "Dirigir",
@@ -2816,6 +2831,14 @@ export const es: TranslationResources = {
       },
       updates: {
         label: "Actualizaciones de aplicaciones",
+        forkLabel: "Fork updates",
+        android: {
+          available: "Signed APK {{version}} is available.",
+          latest: "This device is up to date at {{version}}.",
+          unavailable: "Fork APK release status is unavailable.",
+          checkFailed: "Unable to check the fork APK release.",
+          download: "Download APK",
+        },
         readyToInstall: "Listo para instalar:{{version}}",
         downloadTitle: "Descargar actualización de escritorio",
         downloadMessage: "Esto descarga e instala la actualización de Paseo en esta computadora.",
@@ -2833,6 +2856,22 @@ export const es: TranslationResources = {
         checking: "De cheques...",
         alertTitle: "Error",
         alertMessage: "No se puede abrir el cuadro de diálogo de confirmación de actualización.",
+        official: {
+          label: "Official Paseo",
+          checking: "Checking official releases...",
+          newerAvailable:
+            "This fork is based on {{baseVersion}}; official {{latestVersion}} is available.",
+          latest: "This fork is based on the latest official release, {{version}}.",
+          unavailable: "Official release status is unavailable.",
+          check: "Check official",
+          viewRelease: "View release",
+          switchTo: "Switch to {{version}}",
+          switching: "Switching...",
+          switchTitle: "Switch to official Paseo?",
+          switchMessage:
+            "This will stop running agents and terminal sessions, then replace this fork with the official build. Returning to the fork requires manually installing it from HamiltonHuaji/paseo Releases.",
+          switchConfirm: "Switch to official",
+        },
       },
     },
     appearance: {
@@ -2849,6 +2888,11 @@ export const es: TranslationResources = {
           pureBlack: "Negro puro",
           auto: "Sistema",
         },
+      },
+      workspaceTabs: {
+        title: "Pestañas del espacio de trabajo",
+        description: "La izquierda se usa en paneles anchos; los estrechos vuelven arriba",
+        options: { top: "Arriba", left: "Izquierda" },
       },
       detailLevel: {
         title: "Nivel de detalle",
@@ -3318,6 +3362,18 @@ export const es: TranslationResources = {
           confirmMessage:
             "This will update the daemon to the latest version and restart it. Running agents will be briefly interrupted.",
           updating: "Updating...",
+          clientDownloadHint:
+            "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
+          managedHint:
+            "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          phaseUploading: "Sending package",
+          phaseVerifying: "Checking package",
+          clientDownloading: "Downloading on this computer",
+          cancelling: "Stopping update process…",
+          cancelled: "Update cancelled. You can retry.",
+          downloadOnHost: "Download on host",
+          downloadOnClient: "Download on this computer",
+          resumeUpload: "Resume upload",
           phaseStarting: "Preparing update...",
           phaseDownloading: "Downloading packages...",
           phaseInstalling: "Installing...",

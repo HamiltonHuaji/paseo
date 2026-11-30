@@ -4,6 +4,8 @@ import {
   AgentBackgroundWorkSummarySchema,
   AgentMetricSchema,
   AgentStatusSchema,
+  AgentForkOriginSchema,
+  AgentSessionLineageSchema,
   AgentTimelineItemPayloadSchema,
   ForgeWebSchema,
   WorkspaceGitHubRuntimePayloadSchema,
@@ -239,6 +241,9 @@ const StoredAgentSnapshotSchema = z.strictObject({
   createdAt: IsoDateSchema,
   updatedAt: IsoDateSchema,
   lastUserMessageAt: IsoDateSchema.nullable(),
+  lastAssistantMessageAt: IsoDateSchema.nullable().optional(),
+  forkedFrom: AgentForkOriginSchema.optional(),
+  sessionLineage: z.array(AgentSessionLineageSchema).optional(),
   status: AgentStatusSchema,
   backgroundWork: AgentBackgroundWorkSummarySchema.optional(),
   activeTurn: z
@@ -262,6 +267,15 @@ const StoredAgentSnapshotSchema = z.strictObject({
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: IsoDateSchema.nullable().optional(),
   archivedAt: IsoDateSchema.nullable().optional(),
+  experimentTouches: z
+    .array(
+      z.strictObject({
+        experiment: z.string(),
+        attempt: z.string().nullable(),
+        lastTouchedAt: IsoDateSchema,
+      }),
+    )
+    .optional(),
 });
 
 const StoredAgentSchema = z.strictObject({
@@ -674,6 +688,15 @@ function serializeAgentCapabilities(
   };
 }
 
+function serializeConversationMetadata(agent: Agent) {
+  return {
+    lastAssistantMessageAt: agent.lastAssistantMessageAt?.toISOString() ?? null,
+    forkedFrom: agent.forkedFrom,
+    sessionLineage: agent.sessionLineage,
+    experimentTouches: agent.experimentTouches,
+  };
+}
+
 function serializeAgent(agent: Agent): StoredAgent {
   const snapshot = {
     id: agent.id,
@@ -685,6 +708,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
+    ...serializeConversationMetadata(agent),
     status: agent.status,
     ...(agent.turn.phase === "open" && agent.turn.turnId
       ? {

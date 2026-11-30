@@ -52,6 +52,7 @@ function renderCompletedFooter(timing: TurnTiming): void {
         items={[reply]}
         timing={timing}
         startIndex={0}
+        forkImplementation="context_attachment"
         supportsTimelineCursor={false}
       />,
     ),
@@ -114,6 +115,7 @@ describe("turn stats", () => {
             items={[reply]}
             timing={COMPLETED_TIMING}
             startIndex={0}
+            forkImplementation="context_attachment"
             supportsTimelineCursor={false}
             turnMetrics={turnMetrics}
           />
@@ -181,6 +183,7 @@ it("renders copy, fork, and duration for a plugin-projected assistant reply", ()
         items={[projectedReply]}
         timing={COMPLETED_TIMING}
         startIndex={0}
+        forkImplementation="context_attachment"
         supportsTimelineCursor={true}
         onForkAssistantTurn={onFork}
       />,

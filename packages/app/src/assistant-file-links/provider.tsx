@@ -1,3 +1,4 @@
+import { useOpenViewer } from "@/viewers/use-open-viewer";
 import {
   createContext,
   useCallback,
@@ -9,6 +10,7 @@ import {
 } from "react";
 import React from "react";
 import type { ToastApi } from "@/components/toast-host";
+import type { ViewerDeepLinkTarget } from "@getpaseo/protocol/viewer-deep-link";
 import type { OpenFileDisposition } from "@/workspace/file-open";
 import type { InlinePathTarget } from "./parse";
 import type { AssistantFileLinkContext, GetDirectorySuggestions } from "./resolver";
@@ -25,6 +27,7 @@ export interface AssistantFileLinkResolverConfig {
   relativePathBase?: string;
   onOpenWorkspaceFile?: (target: InlinePathTarget, disposition: OpenFileDisposition) => void;
   onOpenBrowserUrl?: (url: string) => void;
+  onOpenViewer?: (target: ViewerDeepLinkTarget) => void;
   toast?: ToastApi | null;
 }
 
@@ -59,9 +62,11 @@ export function AssistantFileLinkResolverProvider({
   relativePathBase,
   onOpenWorkspaceFile,
   onOpenBrowserUrl,
+  onOpenViewer,
   toast,
   children,
 }: AssistantFileLinkResolverProviderProps) {
+  const openViewer = useOpenViewer(toast);
   const configRef = useRef<AssistantFileLinkResolverConfig>({
     client,
     serverId,
@@ -69,6 +74,7 @@ export function AssistantFileLinkResolverProvider({
     relativePathBase,
     onOpenWorkspaceFile,
     onOpenBrowserUrl,
+    onOpenViewer: onOpenViewer ?? openViewer,
     toast,
   });
   configRef.current = {
@@ -78,6 +84,7 @@ export function AssistantFileLinkResolverProvider({
     relativePathBase,
     onOpenWorkspaceFile,
     onOpenBrowserUrl,
+    onOpenViewer: onOpenViewer ?? openViewer,
     toast,
   };
 

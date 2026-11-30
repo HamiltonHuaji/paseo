@@ -97,6 +97,7 @@ import { getCompactionMarkerLabel } from "./message-compaction-label";
 import { PlanCard } from "./plan-card";
 import { ToolCallDetailsContent } from "./tool-call-details";
 import { useToolCallSheet } from "./tool-call-sheet";
+import type { AssistantForkImplementation } from "@/agent-stream/fork-preparation";
 export type { InlinePathTarget } from "@/assistant-file-links";
 export type { AssistantForkTarget };
 
@@ -567,6 +568,7 @@ interface AssistantTurnFooterProps {
   onFork?: (target: AssistantForkTarget) => Promise<void> | void;
   /** What the provider reported about the turn. Without any, the footer has no stats button. */
   metrics?: AgentMetric[];
+  forkImplementation?: AssistantForkImplementation;
 }
 
 const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
@@ -621,14 +623,11 @@ const TIMESTAMP_REVEAL_MS = 3000;
  * Shows the turn duration and swaps to the end timestamp when both are known.
  * A turn without a visible start shows its end timestamp directly.
  */
-export const AssistantTurnFooter = memo(function AssistantTurnFooter({
-  getContent,
-  completedAt,
-  durationMs,
-  onFork,
-  metrics,
-}: AssistantTurnFooterProps) {
-  const { t } = useTranslation();
+function useTurnTimingLabel(
+  completedAt: AssistantTurnFooterProps["completedAt"],
+  durationMs: AssistantTurnFooterProps["durationMs"],
+  t: ReturnType<typeof useTranslation>["t"],
+) {
   const [hovered, setHovered] = useState(false);
   const [pressedReveal, setPressedReveal] = useState(false);
   const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -643,8 +642,7 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
   }, []);
 
   const durationLabel = useMemo(
-    () =>
-      durationMs !== undefined && durationMs !== null ? getTurnDurationLabel(durationMs, t) : "",
+    () => (durationMs != null ? getTurnDurationLabel(durationMs, t) : ""),
     [durationMs, t],
   );
   const timestampLabel = useMemo(
@@ -669,6 +667,37 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
       revealTimerRef.current = null;
     }, TIMESTAMP_REVEAL_MS);
   }, [canSwap]);
+  return {
+    primaryLabel,
+    canSwap,
+    showTimestamp,
+    durationLabel,
+    timestampLabel,
+    handlePress,
+    handleHoverIn,
+    handleHoverOut,
+  };
+}
+
+export const AssistantTurnFooter = memo(function AssistantTurnFooter({
+  getContent,
+  completedAt,
+  durationMs,
+  onFork,
+  metrics,
+  forkImplementation = "context_attachment",
+}: AssistantTurnFooterProps) {
+  const { t } = useTranslation();
+  const {
+    primaryLabel,
+    canSwap,
+    showTimestamp,
+    durationLabel,
+    timestampLabel,
+    handlePress,
+    handleHoverIn,
+    handleHoverOut,
+  } = useTurnTimingLabel(completedAt, durationMs, t);
   const handleFork = useCallback(
     (target: AssistantForkTarget) => {
       return onFork?.(target);
@@ -688,7 +717,9 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
               containerStyle={assistantTurnFooterStylesheet.copyButton}
             />
           ) : null}
-          {canFork ? <AssistantForkMenu onFork={handleFork} /> : null}
+          {canFork ? (
+            <AssistantForkMenu implementation={forkImplementation} onFork={handleFork} />
+          ) : null}
           {hasMetrics ? <TurnMetricsButton metrics={metrics} /> : null}
         </View>
       ) : null}
@@ -2425,7 +2456,9 @@ export const ToolCall = memo(function ToolCall({
       onToggle={presentation.canOpenDetails ? handleToggle : undefined}
       onOpenFile={handleOpenFile}
       renderDetails={presentation.canOpenDetails && shouldRenderInline ? renderDetails : undefined}
-      isLoading={status === "running" || status === "executing"}
+      isLoading={
+        metadata?.executionStatus !== "unknown" && (status === "running" || status === "executing")
+      }
       isError={status === "failed"}
       isLastInSequence={isLastInSequence}
       disableOuterSpacing={disableOuterSpacing}

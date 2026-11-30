@@ -55,6 +55,9 @@ export const CLIENT_CAPS = {
   // Sources without it never receive agent-level background agents in inclusive lists or
   // update subscriptions, because older apps auto-open a tab for every replicated root agent.
   backgroundAgents: "background_agents",
+  // COMPAT(agentConversationFork): added in v0.6.2, remove after 2027-08-27.
+  agentConversationFork: "agent_conversation_fork",
+  viewerHttpProxy: "viewer_http_proxy",
   browserHost: "browser_host",
   // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after 2027-05-22 once client floor >= v0.17.2.
   // An agent sender's steer means wait-for-turn-end from clients without it, because older

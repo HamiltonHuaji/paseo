@@ -1,4 +1,3 @@
-import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -8,7 +7,6 @@ import type { RewindMode } from "./use-rewind-capabilities";
 import { useRewindComposerRestore } from "./composer-restore";
 import { useSessionStore } from "@/stores/session-store";
 import { shouldRestoreComposerForRewindMode } from "./rewind-mode";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
 
 interface UseRewindAgentMutationInput {
   serverId?: string;
@@ -43,16 +41,10 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
       }
       await input.client.rewindAgent(input.agentId, input.messageId, mode);
       if (mode !== "files") {
-        const cursor = input.serverId
-          ? useSessionStore
-              .getState()
-              .sessions[input.serverId]?.agentTimelineCursor.get(input.agentId)
-          : undefined;
         if (!input.serverId) throw new Error(t("common.errors.daemonClientUnavailable"));
-        await getHostRuntimeStore().fetchAgentTimeline(input.serverId, input.agentId, {
-          ...planTimelineTailFetch(),
-          ...(cursor ? { cursor: { epoch: cursor.epoch, seq: cursor.endSeq } } : {}),
-        });
+        useSessionStore
+          .getState()
+          .sessions[input.serverId]?.viewedTimelineSync?.replaceTimeline(input.agentId);
       }
     },
     onSuccess: (_data, variables) => {

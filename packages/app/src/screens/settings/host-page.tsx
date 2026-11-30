@@ -1,3 +1,5 @@
+import { ManagedDaemonUpdateCard } from "./daemon-update-card";
+import { Field, FormTextInput } from "@/components/ui/form-field";
 import {
   ArrowDown,
   ArrowUp,
@@ -55,8 +57,8 @@ import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import { isVersionMismatch } from "@/desktop/updates/desktop-updates";
-import { resolveAppVersion } from "@/utils/app-version";
+import { isVersionOlder } from "@/desktop/updates/desktop-updates";
+import { resolveAppVersion, resolveForkDistributionVersion } from "@/utils/app-version";
 import { formatConnectionStatus, getConnectionStatusTone } from "@/utils/daemons";
 import { ICON_SIZE } from "@/styles/theme";
 import type { Theme } from "@/styles/theme";
@@ -162,7 +164,10 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
   const { theme } = useUnistyles();
   const snapshot = useHostRuntimeSnapshot(serverId);
   const daemonVersion = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.version ?? null,
+    (state) =>
+      state.sessions[serverId]?.serverInfo?.distribution?.version ??
+      state.sessions[serverId]?.serverInfo?.version ??
+      null,
   );
 
   const connectionStatus = snapshot?.connectionStatus ?? "connecting";
@@ -402,6 +407,7 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
   return (
     <View>
       <HostStatusBadges serverId={serverId} />
+      <ExperimentViewerHostSection serverId={serverId} />
       <HostConnectionError serverId={serverId} />
 
       {isLocalDaemon ? <LocalDaemonSection /> : null}
@@ -556,7 +562,7 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
         </View>
       ) : null}
       {restartError ? (
-        <View style={styles.cardAlert}>
+        <View style={settingsStyles.row}>
           <InlineAlert
             size="sm"
             variant="error"
@@ -572,11 +578,86 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
 
 type DaemonUpdateState =
   | { status: "idle" }
-  | { status: "complete"; workerVersion: string }
-  | { status: "updating"; phase: string }
-  | { status: "failed"; title: string; message: string };
+  | { status: "complete"; workerVersion: string; output?: string }
+  | { status: "updating"; phase: string; output: string }
+  | { status: "failed"; title: string; message: string; output?: string };
+
+// Status collection includes provider availability and can take more than a relay round trip.
+const MAX_DAEMON_UPDATE_OUTPUT_CHARS = 8192;
+const MAX_DAEMON_UPDATE_OUTPUT_LINES = 8;
+
+function appendDaemonUpdateOutput(current: string, chunk: string | undefined): string {
+  if (!chunk) return current;
+  const bounded = `${current}${chunk}`
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .slice(-MAX_DAEMON_UPDATE_OUTPUT_CHARS);
+  return bounded.split("\n").slice(-MAX_DAEMON_UPDATE_OUTPUT_LINES).join("\n");
+}
+
+function daemonUpdatePhaseLabel(t: TFunction, phase: string): string | null {
+  switch (phase) {
+    case "starting":
+      return t("settings.host.daemon.update.phaseStarting");
+    case "downloading":
+      return t("settings.host.daemon.update.phaseDownloading");
+    case "installing":
+      return t("settings.host.daemon.update.phaseInstalling");
+    case "complete":
+      return t("settings.host.daemon.update.phaseComplete");
+    default:
+      return null;
+  }
+}
+
+function daemonUpdateHint(t: TFunction, desktopManaged: boolean): string {
+  return desktopManaged
+    ? t("settings.host.daemon.update.desktopManagedHint")
+    : t("settings.host.daemon.update.hint");
+}
+
+function DaemonUpdateFeedback({ state, t }: { state: DaemonUpdateState; t: TFunction }) {
+  return (
+    <>
+      {state.status === "complete" ? (
+        <InlineAlert
+          variant="success"
+          title={t("desktop.daemon.lifecycle.workerUpdated", {
+            version: state.workerVersion,
+          })}
+          description={t("desktop.daemon.lifecycle.supervisorRefresh")}
+        />
+      ) : null}
+      {"output" in state && state.output ? (
+        <View style={styles.updateOutput}>
+          <Text selectable style={styles.updateOutputText}>
+            {state.output}
+          </Text>
+        </View>
+      ) : null}
+      {state.status === "failed" ? (
+        <View style={styles.updateFailure}>
+          <InlineAlert
+            variant="error"
+            title={state.title}
+            description={state.message}
+            testID="host-page-update-error"
+          />
+        </View>
+      ) : null}
+    </>
+  );
+}
 
 function UpdateDaemonCard({ host }: { host: HostProfile }) {
+  const managed = useSessionStore(
+    (state) => state.sessions[host.serverId]?.serverInfo?.features?.daemonUpdateControl === true,
+  );
+  // COMPAT(daemonUpdateControl): added after v0.13.3; retain the legacy update action until the host floor supports task control.
+  return managed ? <ManagedDaemonUpdateCard host={host} /> : <LegacyUpdateDaemonCard host={host} />;
+}
+
+function LegacyUpdateDaemonCard({ host }: { host: HostProfile }) {
   const { t } = useTranslation();
   const daemonClient = useHostRuntimeClient(host.serverId);
   const isConnected = useHostRuntimeIsConnected(host.serverId);
@@ -584,19 +665,15 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
   const [updateState, setUpdateState] = useState<DaemonUpdateState>({ status: "idle" });
   const isMountedRef = useRef(true);
   const unsubscribeRef = useRef<(() => void) | null>(null);
+  const updateOutputRef = useRef("");
 
-  const daemonVersion = useSessionStore(
-    (state) => state.sessions[host.serverId]?.serverInfo?.version ?? null,
-  );
-  const supportsSelfUpdate = useSessionStore(
-    (state) => state.sessions[host.serverId]?.serverInfo?.features?.daemonSelfUpdate === true,
-  );
-  const desktopManaged = useSessionStore(
-    (state) => state.sessions[host.serverId]?.serverInfo?.desktopManaged === true,
-  );
+  const serverInfo = useSessionStore((state) => state.sessions[host.serverId]?.serverInfo ?? null);
+  const daemonVersion = serverInfo?.distribution?.version ?? serverInfo?.version ?? null;
+  const supportsSelfUpdate = serverInfo?.features?.daemonSelfUpdate === true;
+  const desktopManaged = serverInfo?.desktopManaged === true;
 
-  const appVersion = resolveAppVersion();
-  const hasVersionMismatch = isVersionMismatch(appVersion, daemonVersion);
+  const appVersion = resolveForkDistributionVersion() ?? resolveAppVersion();
+  const hasDaemonUpdate = isVersionOlder(daemonVersion, appVersion);
 
   useEffect(() => {
     return () => {
@@ -639,48 +716,47 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
         setUpdateState({
           status: "updating",
           phase: t("settings.host.daemon.update.phaseStarting"),
+          output: "",
         });
+        updateOutputRef.current = "";
         const requestId = `settings_daemon_update_${host.serverId}`;
 
         const unsubscribe = daemonClient.on("daemon.update.progress", (message) => {
           if (message.payload.requestId !== requestId) return;
           if (!isMountedRef.current) return;
-          const { phase } = message.payload;
-          if (phase === "starting")
-            setUpdateState({
-              status: "updating",
-              phase: t("settings.host.daemon.update.phaseStarting"),
-            });
-          else if (phase === "downloading")
-            setUpdateState({
-              status: "updating",
-              phase: t("settings.host.daemon.update.phaseDownloading"),
-            });
-          else if (phase === "installing")
-            setUpdateState({
-              status: "updating",
-              phase: t("settings.host.daemon.update.phaseInstalling"),
-            });
-          else if (phase === "complete")
-            setUpdateState({
-              status: "updating",
-              phase: t("settings.host.daemon.update.phaseComplete"),
-            });
+          const phase = daemonUpdatePhaseLabel(t, message.payload.phase);
+          if (phase) {
+            updateOutputRef.current = appendDaemonUpdateOutput(
+              updateOutputRef.current,
+              message.payload.output,
+            );
+            setUpdateState({ status: "updating", phase, output: updateOutputRef.current });
+          }
         });
         unsubscribeRef.current = unsubscribe;
 
         void updateDaemonFromSettings(host.serverId, {
           updateDaemon: () => daemonClient.updateDaemon(requestId),
-          getStatus: async () => ({
-            ...(await daemonClient.getDaemonStatus()),
-            serverId: daemonClient.getLastServerInfoMessage()?.serverId ?? "",
-            version: daemonClient.getLastServerInfoMessage()?.version ?? null,
-          }),
+          getStatus: async () => {
+            const status = await daemonClient.getDaemonStatus();
+            const latestServerInfo = daemonClient.getLastServerInfoMessage();
+            return {
+              ...status,
+              serverId: latestServerInfo?.serverId ?? "",
+              version: latestServerInfo?.distribution?.version ?? latestServerInfo?.version ?? null,
+            };
+          },
         })
           .then(({ workerVersion }) => {
             unsubscribeRef.current = null;
             unsubscribe();
-            if (isMountedRef.current) setUpdateState({ status: "complete", workerVersion });
+            if (isMountedRef.current) {
+              setUpdateState({
+                status: "complete",
+                workerVersion,
+                ...(updateOutputRef.current ? { output: updateOutputRef.current } : {}),
+              });
+            }
             return undefined;
           })
           .catch((error) => {
@@ -694,6 +770,7 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
               message: t("settings.host.daemon.update.requestFailedMessage", {
                 error: error instanceof Error ? error.message : "Unknown error",
               }),
+              ...(updateOutputRef.current ? { output: updateOutputRef.current } : {}),
             });
           });
         return;
@@ -709,7 +786,7 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
       });
   }, [daemonClient, host.label, host.serverId, isHostConnected, t]);
 
-  const shouldShowUpdate = hasVersionMismatch && (supportsSelfUpdate || desktopManaged);
+  const shouldShowUpdate = supportsSelfUpdate || (desktopManaged && hasDaemonUpdate);
   if (!shouldShowUpdate && updateState.status !== "complete") {
     return null;
   }
@@ -722,11 +799,7 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
       <View style={settingsStyles.row}>
         <View style={settingsStyles.rowContent}>
           <Text style={settingsStyles.rowTitle}>{t("settings.host.daemon.update.title")}</Text>
-          <Text style={settingsStyles.rowHint}>
-            {desktopManaged
-              ? t("settings.host.daemon.update.desktopManagedHint")
-              : t("settings.host.daemon.update.hint")}
-          </Text>
+          <Text style={settingsStyles.rowHint}>{daemonUpdateHint(t, desktopManaged)}</Text>
         </View>
         <Button
           variant="outline"
@@ -738,27 +811,7 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
           {buttonLabel}
         </Button>
       </View>
-      {updateState.status === "complete" ? (
-        <InlineAlert
-          size="sm"
-          variant="success"
-          title={t("desktop.daemon.lifecycle.workerUpdated", {
-            version: updateState.workerVersion,
-          })}
-          description={t("desktop.daemon.lifecycle.supervisorRefresh")}
-        />
-      ) : null}
-      {updateState.status === "failed" ? (
-        <View style={styles.cardAlert}>
-          <InlineAlert
-            size="sm"
-            variant="error"
-            title={updateState.title}
-            description={updateState.message}
-            testID="host-page-update-error"
-          />
-        </View>
-      ) : null}
+      <DaemonUpdateFeedback state={updateState} t={t} />
     </View>
   );
 }
@@ -799,6 +852,144 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
         />
       </View>
     </View>
+  );
+}
+
+function isLoopbackViewerListen(listen: string): boolean {
+  const trimmed = listen.trim();
+  if (/^\d+$/u.test(trimmed)) return true;
+  const separator = trimmed.lastIndexOf(":");
+  if (separator < 0) return false;
+  const host = trimmed
+    .slice(0, separator)
+    .replace(/^\[|\]$/gu, "")
+    .toLowerCase();
+  return host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/u.test(host);
+}
+
+function experimentViewerControlLabel(supported: boolean, environmentControlled: boolean): string {
+  if (environmentControlled) return "Environment controlled";
+  return supported ? "Configure" : "Update host";
+}
+
+function ExperimentViewerHostSection({ serverId }: { serverId: string }) {
+  const client = useHostRuntimeClient(serverId);
+  const isConnected = useHostRuntimeIsConnected(serverId);
+  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
+  const viewer = serverInfo?.experimentViewer ?? null;
+  const supported = serverInfo?.features?.experimentViewerListenControl === true;
+  const environmentControlled = viewer?.configurationSource === "environment";
+  const configuredListen =
+    viewer?.preferredListen ?? (viewer ? `${viewer.host}:${viewer.port}` : "127.0.0.1:8765");
+  const [draft, setDraft] = useState(configuredListen);
+  const [isEditing, setIsEditing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const header = useMemo<SheetHeader>(() => ({ title: "Experiment viewer listener" }), []);
+
+  useEffect(() => {
+    if (!isEditing) setDraft(configuredListen);
+  }, [configuredListen, isEditing]);
+
+  const handleOpen = useCallback(() => {
+    setDraft(configuredListen);
+    setIsEditing(true);
+  }, [configuredListen]);
+  const handleClose = useCallback(() => {
+    if (!isSaving) setIsEditing(false);
+  }, [isSaving]);
+  const handleSave = useCallback(() => {
+    const listen = draft.trim();
+    if (!listen || !client) return;
+    void (async () => {
+      if (!isLoopbackViewerListen(listen)) {
+        const confirmed = await confirmDialog({
+          title: "Expose experiment viewers without authentication?",
+          message: `Binding to ${listen} makes the viewer navigation page, experiment names, attempts, and viewer files readable by anyone who can reach that port. No Paseo login or access token will be required.`,
+          confirmLabel: "Expose viewers",
+          destructive: true,
+        });
+        if (!confirmed) return;
+      }
+      setIsSaving(true);
+      try {
+        const result = await client.configureExperimentViewerHost(listen);
+        setDraft(result.listen);
+        setIsEditing(false);
+      } catch (error) {
+        Alert.alert(
+          "Unable to configure experiment viewers",
+          error instanceof Error ? error.message : String(error),
+        );
+      } finally {
+        setIsSaving(false);
+      }
+    })();
+  }, [client, draft]);
+
+  if (!isConnected || !viewer) return null;
+
+  return (
+    <SettingsSection title="Experiment viewers">
+      <View style={settingsStyles.card} testID="host-page-experiment-viewer-listener-card">
+        <View style={settingsStyles.row}>
+          <View style={settingsStyles.rowContent}>
+            <Text style={settingsStyles.rowTitle}>Viewer HTTP host</Text>
+            <Text style={settingsStyles.rowHint}>
+              {viewer.scope === "network"
+                ? `Public without authentication at ${viewer.host}:${viewer.port}`
+                : `Local-only at ${viewer.host}:${viewer.port}`}
+              {environmentControlled ? " · Controlled by launch environment" : ""}
+            </Text>
+          </View>
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={handleOpen}
+            disabled={!supported || environmentControlled}
+          >
+            {experimentViewerControlLabel(supported, environmentControlled)}
+          </Button>
+        </View>
+      </View>
+
+      {isEditing ? (
+        <AdaptiveModalSheet
+          header={header}
+          visible
+          onClose={handleClose}
+          desktopMaxWidth={520}
+          testID="host-page-experiment-viewer-listener-sheet"
+        >
+          <Field
+            label="Listen address"
+            hint="Use 127.0.0.1:8765 for client forwarding, or 0.0.0.0:8765 for unauthenticated network access."
+          >
+            <FormTextInput
+              initialValue={draft}
+              resetKey={`${configuredListen}:${isEditing ? "open" : "closed"}`}
+              onChangeText={setDraft}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder="127.0.0.1:8765"
+              accessibilityLabel="Experiment viewer listen address"
+            />
+          </Field>
+          <View style={styles.appendPromptActions}>
+            <Button variant="ghost" size="sm" onPress={handleClose} disabled={isSaving}>
+              Cancel
+            </Button>
+            <Button
+              variant="default"
+              size="sm"
+              onPress={handleSave}
+              disabled={isSaving || draft.trim().length === 0 || draft.trim() === configuredListen}
+            >
+              {isSaving ? "Applying…" : "Apply"}
+            </Button>
+          </View>
+        </AdaptiveModalSheet>
+      ) : null}
+    </SettingsSection>
   );
 }
 
@@ -1331,7 +1522,21 @@ const terminalProfileStyles = StyleSheet.create((theme) => ({
 }));
 
 const styles = StyleSheet.create((theme) => ({
-  cardAlert: {
+  updateOutput: {
+    maxHeight: 180,
+    marginHorizontal: theme.spacing[4],
+    marginBottom: theme.spacing[4],
+    padding: theme.spacing[3],
+    overflow: "hidden",
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+  },
+  updateOutputText: {
+    color: theme.colors.foregroundMuted,
+    fontFamily: theme.fontFamily.mono,
+    fontSize: theme.fontSize.sm,
+  },
+  updateFailure: {
     marginHorizontal: theme.spacing[4],
     marginBottom: theme.spacing[4],
   },

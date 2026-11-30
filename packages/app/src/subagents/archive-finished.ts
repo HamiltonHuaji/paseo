@@ -43,6 +43,7 @@ export function isFinishedSubagent(row: SubagentRow): boolean {
     return (
       (row.status === "idle" || row.status === "error") && (row.backgroundWork?.count ?? 0) === 0
     );
+  if (row.executionStatus === "unknown") return false;
   return row.status === "completed" || row.status === "failed" || row.status === "canceled";
 }
 

@@ -1,12 +1,27 @@
-import { describe, expect, test, vi } from "vitest";
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { mkdir } from "node:fs/promises";
+import { readlink } from "node:fs/promises";
+import { stat } from "node:fs/promises";
+import { symlink } from "node:fs/promises";
+import { unlink } from "node:fs/promises";
+import { utimes } from "node:fs/promises";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
+
+import { execFileSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+
 import { EventEmitter } from "node:events";
+
 import { type Dirent, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+
 import { mkdtemp } from "node:fs/promises";
+
 import { tmpdir } from "node:os";
+
 import path from "node:path";
+
 import { PassThrough } from "node:stream";
+
 import { fileURLToPath } from "node:url";
+
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
 
 import type {
@@ -19,6 +34,7 @@ import type {
   AgentStreamEvent,
   AgentTimelineItem,
 } from "../agent-sdk-types.js";
+
 import {
   buildCodexAppServerEnv,
   CodexAppServerAgentClient,
@@ -26,6 +42,8 @@ import {
   codexMicrosoftStoreBinaryCandidates,
   codexAppServerTurnInputFromPrompt,
   listCodexSkills,
+  readCodexModels,
+  resolveCodexForkBeforeTurnId,
   mapCodexPatchNotificationToToolCall,
   mapCodexPlanUpdateToTodo,
   mapCodexPlanToToolCall,
@@ -87,6 +105,7 @@ describe("Codex executable discovery", () => {
 });
 
 import { CodexAppServerClient } from "./codex/app-server-transport.js";
+
 import {
   createCodexAppServerChildProcess,
   createFakeCodexAppServer,
@@ -98,10 +117,15 @@ import {
   waitForProviderSubagent,
   waitForTimelineToolCall,
 } from "./codex/test-utils/fake-app-server.js";
+
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+
 import { asInternals as castInternals, createStub } from "../../test-utils/class-mocks.js";
+
 import { AgentManager } from "../agent-manager.js";
+
 import { AgentStorage } from "../agent-storage.js";
+
 import { buildProviderRegistry } from "../provider-registry.js";
 
 interface CollaborationModeRecord {
@@ -145,6 +169,7 @@ type TurnTerminalEvent = Extract<
 
 const ONE_BY_ONE_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X1r0AAAAASUVORK5CYII=";
+
 const CODEX_PROVIDER = "codex";
 
 function createConfig(overrides: Partial<AgentSessionConfig> = {}): AgentSessionConfig {
@@ -935,6 +960,7 @@ function resultFor(method) {
   if (method === "collaborationMode/list") return { data: [] };
   if (method === "skills/list") return { data: [] };
   if (method === "model/list") return { data: [{ id: "profile-model", isDefault: true }] };
+  if (method === "config/read") return { config: {} };
   if (method === "thread/start") return { thread: { id: "thread-1" } };
   return {};
 }
@@ -1051,7 +1077,8 @@ let buffer = "";
 function resultFor(method, params) {
   if (method === "initialize") return {};
   if (method === "collaborationMode/list") return { data: [] };
-  if (method === "model/list") return { data: [] };
+  if (method === "model/list") return { data: [{id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium"}] };
+  if (method === "config/read") return { config: {} };
   if (method === "skills/list") {
     const cwds = params && params.cwds;
     const projectCwd = ${JSON.stringify(projectCwd)};
@@ -1136,6 +1163,9 @@ describe("Codex app-server provider", () => {
     session.client = {
       request: vi.fn(async (method: string, params: unknown) => {
         requests.push({ method, params });
+        if (method === "model/list")
+          return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+        if (method === "config/read") return { config: {} };
         if (method === "thread/start") {
           return { thread: { id: "auto-review-thread" } };
         }
@@ -1168,6 +1198,9 @@ describe("Codex app-server provider", () => {
     session.client = {
       request: vi.fn(async (method: string, params: unknown) => {
         requests.push({ method, params });
+        if (method === "model/list")
+          return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+        if (method === "config/read") return { config: {} };
         if (method === "thread/start") {
           return { thread: { id: "default-mode-thread" } };
         }
@@ -1191,6 +1224,9 @@ describe("Codex app-server provider", () => {
   test("switching from auto-review back to Default returns approvals to the user", async () => {
     const session = createSession({ modeId: "auto-review" }, { autoReviewEnabled: true });
     const request = vi.fn(async (method: string) => {
+      if (method === "model/list")
+        return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+      if (method === "config/read") return { config: {} };
       if (method === "thread/loaded/list") {
         return { data: ["test-thread"] };
       }
@@ -1225,6 +1261,9 @@ describe("Codex app-server provider", () => {
     session.client = {
       request: vi.fn(async (method: string, params: unknown) => {
         requests.push({ method, params });
+        if (method === "model/list")
+          return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+        if (method === "config/read") return { config: {} };
         if (method === "thread/start") {
           return { thread: { id: "read-only-thread" } };
         }
@@ -1274,6 +1313,9 @@ describe("Codex app-server provider", () => {
       session.activeForegroundTurnId = null;
       session.client = {
         request: vi.fn(async (method: string) => {
+          if (method === "model/list")
+            return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+          if (method === "config/read") return { config: {} };
           if (method === "thread/start") {
             return {
               thread: { id: "auto-review-thread" },
@@ -1298,6 +1340,9 @@ describe("Codex app-server provider", () => {
   test("turn/start forwards approvalsReviewer while in auto-review mode", async () => {
     const session = createSession({ modeId: "auto-review" }, { autoReviewEnabled: true });
     const request = vi.fn(async (method: string) => {
+      if (method === "model/list")
+        return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+      if (method === "config/read") return { config: {} };
       if (method === "thread/loaded/list") {
         return { data: ["test-thread"] };
       }
@@ -1323,6 +1368,9 @@ describe("Codex app-server provider", () => {
   test("omitted mode preserves Codex resolved approval and sandbox config", async () => {
     const session = createSession({ modeId: undefined });
     const request = vi.fn(async (method: string) => {
+      if (method === "model/list")
+        return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+      if (method === "config/read") return { config: {} };
       if (method === "thread/loaded/list") return { data: ["test-thread"] };
       if (method === "turn/start") return {};
       throw new Error(`Unexpected request: ${method}`);
@@ -1352,6 +1400,9 @@ describe("Codex app-server provider", () => {
       },
     });
     const request = vi.fn(async (method: string) => {
+      if (method === "model/list")
+        return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+      if (method === "config/read") return { config: {} };
       if (method === "thread/loaded/list") return { data: ["test-thread"] };
       if (method === "turn/start") return {};
       throw new Error(`Unexpected request: ${method}`);
@@ -1723,7 +1774,7 @@ describe("Codex app-server provider", () => {
     },
   );
 
-  test("provider persistence leaves options owned by the stored agent config", async () => {
+  test("provider persistence retains options for standalone handle restoration", async () => {
     const appServer = createFakeCodexAppServer();
     const provider = createProviderWithFakeAppServer(appServer);
     const session = await provider.createSession(
@@ -1736,7 +1787,10 @@ describe("Codex app-server provider", () => {
       appServer.startsTurn({ threadId: "thread-1" });
       await saved;
       const handle = session.describePersistence()!;
-      expect(handle.metadata).not.toHaveProperty("providerOptions");
+      expect(handle.metadata.providerOptions).toEqual({
+        sandbox_mode: "read-only",
+        approval_policy: "never",
+      });
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -1804,6 +1858,9 @@ describe("Codex app-server provider", () => {
       },
     });
     const request = vi.fn(async (method: string) => {
+      if (method === "model/list")
+        return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+      if (method === "config/read") return { config: {} };
       if (method === "thread/loaded/list") return { data: ["test-thread"] };
       if (method === "turn/start") return {};
       throw new Error(`Unexpected request: ${method}`);
@@ -1835,6 +1892,9 @@ describe("Codex app-server provider", () => {
     const fakeClient: CodexClientLike = {
       async request(method: string, params?: unknown) {
         requests.push({ method, params });
+        if (method === "model/list")
+          return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+        if (method === "config/read") return { config: {} };
         if (method === "thread/start") {
           return { thread: { id: "ephemeral-thread" } };
         }
@@ -1866,6 +1926,9 @@ describe("Codex app-server provider", () => {
     const fakeClient: CodexClientLike = {
       async request(method: string, params?: unknown) {
         requests.push({ method, params });
+        if (method === "model/list")
+          return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+        if (method === "config/read") return { config: {} };
         if (method === "thread/start") {
           return { thread: { id: "persistent-thread" } };
         }
@@ -2758,10 +2821,10 @@ describe("Codex app-server provider", () => {
         .getTimeline(codex.agentId)
         .filter((item) => item.type === "tool_call");
       expect(new Set(toolCalls.map((item) => item.callId))).toEqual(new Set(["spawn-child"]));
-      expect(toolCalls.at(-1)).toMatchObject({ callId: "spawn-child", status: "completed" });
+      expect(toolCalls.at(-1)).toMatchObject({ callId: "spawn-child", status: "running" });
       expect(codex.manager.getProviderSubagent(codex.agentId, "child-thread")).toMatchObject({
         toolCallId: "spawn-child",
-        status: "completed",
+        status: "running",
       });
       expect(
         codex.manager
@@ -3432,6 +3495,7 @@ describe("Codex app-server provider", () => {
     expect(threadRequests).toEqual([
       "model/list",
       "config/read",
+      "config/read",
       "thread/loaded/list",
       "thread/resume",
     ]);
@@ -3676,6 +3740,9 @@ describe("Codex app-server provider", () => {
   test("passes a normalized output schema to turn/start", async () => {
     const session = createSession();
     const request = vi.fn(async (method: string) => {
+      if (method === "model/list")
+        return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+      if (method === "config/read") return { config: {} };
       if (method === "thread/loaded/list") {
         return { data: ["test-thread"] };
       }
@@ -3715,6 +3782,9 @@ describe("Codex app-server provider", () => {
   test("resolves Codex skill slash commands into app-server skill input", async () => {
     const session = createSession();
     const request = vi.fn(async (method: string) => {
+      if (method === "model/list")
+        return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+      if (method === "config/read") return { config: {} };
       if (method === "skills/list") {
         return {
           data: [
@@ -4166,10 +4236,15 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("builds app-server env from launch-context env overrides", () => {
+  test("builds app-server env from launch-context env overrides", async () => {
+    vi.stubEnv("PASEO_CLI", path.resolve("../cli/bin/paseo"));
+    onTestFinished(() => vi.unstubAllEnvs());
+    const paseoHome = await mkdtemp(path.join(tmpdir(), "codex-launch-env-"));
+    onTestFinished(() => rmSync(paseoHome, { recursive: true, force: true }));
     const launchContext: AgentLaunchContext = {
       env: {
         PASEO_AGENT_ID: "00000000-0000-4000-8000-000000000301",
+        PASEO_HOME: paseoHome,
         PASEO_TEST_FLAG: "codex-launch-value",
       },
     };
@@ -4185,6 +4260,8 @@ describe("Codex app-server provider", () => {
 
     expect(env.PASEO_AGENT_ID).toBe(launchContext.env?.PASEO_AGENT_ID);
     expect(env.PASEO_TEST_FLAG).toBe(launchContext.env?.PASEO_TEST_FLAG);
+    expect(env.PASEO_CLI).toMatch(/packages[\\/]cli[\\/]bin[\\/]paseo$/);
+    if (process.platform !== "win32") expect(env.BASH_ENV.startsWith(paseoHome)).toBe(true);
   });
 
   test("projects request_user_input into a question permission and running timeline tool call", () => {
@@ -7303,6 +7380,9 @@ describe("Codex app-server provider", () => {
     session.activeForegroundTurnId = null;
     session.client = createStub<CodexClientLike>({
       request: async (method) => {
+        if (method === "model/list")
+          return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+        if (method === "config/read") return { config: {} };
         if (method === "thread/loaded/list") return { data: ["test-thread"] };
         if (method === "turn/start") return {};
         throw new Error(`Unexpected request: ${method}`);
@@ -7348,6 +7428,9 @@ describe("Codex app-server provider", () => {
     session.activeForegroundTurnId = null;
     session.client = createStub<CodexClientLike>({
       request: async (method) => {
+        if (method === "model/list")
+          return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+        if (method === "config/read") return { config: {} };
         if (method === "thread/loaded/list") {
           markPromptSetupStarted?.();
           await new Promise<void>((resolve) => {
@@ -7400,6 +7483,9 @@ describe("Codex app-server provider", () => {
     session.activeForegroundTurnId = null;
     session.client = createStub<CodexClientLike>({
       request: async (method) => {
+        if (method === "model/list")
+          return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+        if (method === "config/read") return { config: {} };
         if (method === "thread/loaded/list") return { data: ["test-thread"] };
         if (method === "turn/start") {
           markPromptRequested?.();
@@ -7447,6 +7533,9 @@ describe("Codex app-server provider", () => {
     session.activeForegroundTurnId = null;
     session.client = createStub<CodexClientLike>({
       request: async (method) => {
+        if (method === "model/list")
+          return { data: [{ id: "gpt-5.4", isDefault: true, defaultReasoningEffort: "medium" }] };
+        if (method === "config/read") return { config: {} };
         if (method === "thread/loaded/list") return { data: ["test-thread"] };
         if (method === "turn/start") throw new Error("Prompt rejected");
         throw new Error(`Unexpected request: ${method}`);
@@ -8167,6 +8256,18 @@ describe("Codex app-server provider", () => {
     ];
     asInternals(session).refreshResolvedCollaborationMode();
     const request = vi.fn(async (method: string) => {
+      if (method === "model/list")
+        return {
+          data: [
+            {
+              id: "gpt-5.4",
+              isDefault: true,
+              defaultReasoningEffort: "medium",
+              serviceTiers: [{ id: "fast", name: "Fast", description: "Fast processing" }],
+            },
+          ],
+        };
+      if (method === "config/read") return { config: {} };
       if (method === "thread/loaded/list") {
         return { data: ["test-thread"] };
       }
@@ -8219,6 +8320,214 @@ describe("Codex app-server provider", () => {
       }),
     );
   });
+
+  test.each(["rewind", "compact", "goal"] as const)(
+    "promotes a history-only Codex session for explicit %s",
+    async (operation) => {
+      const historyServer = createFakeCodexAppServer();
+      const executionServer = createFakeCodexAppServer({
+        "thread/read": () => ({
+          thread: {
+            id: "saved-thread",
+            historyMode: "legacy",
+            turns: [
+              {
+                id: "saved-turn",
+                items: [
+                  {
+                    type: "userMessage",
+                    id: "saved-message",
+                    content: [{ type: "text", text: "History prompt" }],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+        "thread/compact/start": () => ({}),
+        "thread/goal/set": () => ({}),
+      });
+      let spawns = 0;
+      const session = new CodexAppServerAgentSession(
+        createConfig(),
+        { sessionId: "saved-thread" },
+        createTestLogger(),
+        async () => (spawns++ === 0 ? historyServer.child : executionServer.child),
+        {},
+        false,
+        true,
+        false,
+        undefined,
+        "history",
+      );
+      onTestFinished(() => session.close());
+      await session.connect();
+      expect(historyServer.requests().map((request) => request.method)).toEqual([
+        "initialize",
+        "initialized",
+        "thread/read",
+        "thread/read",
+      ]);
+      expect(executionServer.requests()).toEqual([]);
+
+      if (operation === "rewind") {
+        await session.revertConversation({ messageId: "saved-message" });
+        expect(session.describePersistence()?.sessionId).toBe("forked-thread");
+      } else {
+        const command = session.tryHandleOutOfBand(
+          operation === "compact" ? "/compact" : "/goal finish the work",
+        );
+        expect(command).not.toBeNull();
+        await command!.run({ emit: () => {} });
+      }
+      const requests = executionServer.requests().map((request) => request.method);
+      expect(requests).toContain("thread/resume");
+      const operationMethod = {
+        rewind: "thread/fork",
+        compact: "thread/compact/start",
+        goal: "thread/goal/set",
+      };
+      expect(requests).toContain(operationMethod[operation]);
+      expect(spawns).toBe(2);
+      historyServer.assertNoErrors();
+      executionServer.assertNoErrors();
+    },
+  );
+
+  test.each([false, true])(
+    "coalesces persisted MultiAgentV2 activity with interruption=%s",
+    async (interrupted) => {
+      const session = createSession();
+      session.client = {
+        request: vi.fn(async (method: string, params: unknown) => {
+          if (method !== "thread/read") {
+            return {};
+          }
+          if ((params as { threadId?: string }).threadId !== "test-thread") {
+            return { thread: { turns: [] } };
+          }
+          return {
+            thread: {
+              turns: [
+                {
+                  items: [
+                    {
+                      type: "subAgentActivity",
+                      id: "child-started-history",
+                      kind: "started",
+                      agentThreadId: "history-child-thread",
+                      agentPath: "/root/history-child",
+                      timestamp: "2026-07-09T10:00:00.000Z",
+                    },
+                    {
+                      type: "subAgentActivity",
+                      id: "child-interacted-history",
+                      kind: "interacted",
+                      agentThreadId: "history-child-thread",
+                      agentPath: "/root/history-child",
+                      timestamp: "2026-07-09T10:01:00.000Z",
+                    },
+                    ...(interrupted
+                      ? [
+                          {
+                            type: "subAgentActivity",
+                            id: "child-interrupted-history",
+                            kind: "interrupted",
+                            agentThreadId: "history-child-thread",
+                            agentPath: "/root/history-child",
+                            timestamp: "2026-07-09T10:02:00.000Z",
+                          },
+                        ]
+                      : []),
+                  ],
+                },
+              ],
+            },
+          };
+        }),
+      };
+
+      asInternals(session).stagedHistory = await asInternals(session).readThreadHistory(
+        session.client,
+      );
+
+      const history: AgentStreamEvent[] = [];
+      for await (const event of session.streamHistory()) {
+        history.push(event);
+      }
+      expect(history).toEqual([
+        {
+          type: "provider_subagent",
+          provider: "codex",
+          event: expect.objectContaining({
+            type: "upsert",
+            id: "history-child-thread",
+            status: interrupted ? "canceled" : "completed",
+            executionStatus: interrupted ? null : "unknown",
+          }),
+        },
+        {
+          type: "timeline",
+          provider: "codex",
+          timestamp: "2026-07-09T10:00:00.000Z",
+          item: expect.objectContaining({
+            type: "tool_call",
+            callId: "child-started-history",
+            status: interrupted ? "canceled" : "completed",
+            metadata: expect.objectContaining({ executionStatus: interrupted ? null : "unknown" }),
+            detail: expect.objectContaining({
+              type: "sub_agent",
+              description: "history-child",
+            }),
+          }),
+        },
+      ]);
+      if (!interrupted) {
+        const live: AgentStreamEvent[] = [];
+        session.subscribe((event) => live.push(event));
+        await asInternals(session).handleNotification("turn/completed", {
+          threadId: "test-thread",
+          turn: { status: "completed" },
+        });
+        expect(
+          live.some(
+            (event) =>
+              event.type === "provider_subagent" &&
+              event.event.type === "upsert" &&
+              event.event.executionStatus !== "unknown",
+          ),
+        ).toBe(false);
+        await asInternals(session).handleNotification("turn/started", {
+          threadId: "history-child-thread",
+          turn: { id: "live-child-turn" },
+        });
+        expect(live).toContainEqual(
+          expect.objectContaining({
+            type: "provider_subagent",
+            event: expect.objectContaining({
+              id: "history-child-thread",
+              status: "running",
+              executionStatus: null,
+            }),
+          }),
+        );
+        await asInternals(session).handleNotification("turn/completed", {
+          threadId: "history-child-thread",
+          turn: { id: "live-child-turn", status: "completed" },
+        });
+        expect(live).toContainEqual(
+          expect.objectContaining({
+            type: "provider_subagent",
+            event: expect.objectContaining({
+              id: "history-child-thread",
+              status: "completed",
+              executionStatus: null,
+            }),
+          }),
+        );
+      }
+    },
+  );
 });
 
 describe("Codex importable sessions", () => {
@@ -8446,8 +8755,8 @@ describe("Codex importable sessions", () => {
     const sessions = await provider.listImportableSessions({ cwd: "/workspace/project-a" });
 
     expect(sessions.map((session) => session.providerHandleId)).toEqual([
-      "custom-thread",
       "new-custom-thread",
+      "custom-thread",
     ]);
     appServer.assertNoErrors();
   });
@@ -8540,7 +8849,7 @@ describe("Codex importable sessions", () => {
       "thread-a2",
     ]);
     expect(sessions.every((session) => session.cwd === "/workspace/project-a")).toBe(true);
-    expect(sessions[0]).toEqual(
+    expect(sessions.find((session) => session.providerHandleId === "thread-a1")).toEqual(
       expect.objectContaining({
         providerHandleId: "thread-a1",
         title: "Named first A session",
@@ -8565,6 +8874,122 @@ describe("Codex importable sessions", () => {
         params: { limit: 50, sortKey: "updated_at", cwd: "/workspace/project-a" },
       },
     ]);
+  });
+
+  test("continues bounded native pages past 500 without reading or resuming history", async () => {
+    const threads = threadsUsedInReverseCreationOrder(635);
+    const ids: string[] = [];
+    const sizes: number[] = [];
+    let cursor: string | null = null;
+    do {
+      const appServer = createFakeCodexAppServer({
+        "thread/list": cappedThreadListHandler(threads),
+      });
+      const provider = createProviderWithFakeAppServer(appServer);
+      const page = await provider.listImportableSessionsPage({
+        limit: 100,
+        cwd: "/workspace/project-a",
+        cursor,
+      });
+      sizes.push(page.sessions.length);
+      ids.push(...page.sessions.map((session) => session.providerHandleId));
+      cursor = page.nextCursor;
+      expect(appServer.requests().map((request) => request.method)).toEqual([
+        "initialize",
+        "initialized",
+        "thread/list",
+      ]);
+      appServer.assertNoErrors();
+    } while (cursor);
+    expect(sizes).toEqual([100, 100, 100, 100, 100, 100, 35]);
+    expect(ids).toEqual(threads.map((thread) => thread.id));
+  });
+
+  test("rejects a native pagination cursor from another project", async () => {
+    const appServer = createFakeCodexAppServer({
+      "thread/list": cappedThreadListHandler(threadsUsedInReverseCreationOrder(110)),
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const page = await provider.listImportableSessionsPage({
+      limit: 100,
+      cwd: "/workspace/project-a",
+    });
+    await expect(
+      provider.listImportableSessionsPage({
+        cursor: page.nextCursor,
+        cwd: "/workspace/project-b",
+      }),
+    ).rejects.toThrow("invalid or expired");
+    appServer.assertNoErrors();
+  });
+
+  test.each(["real", "symlink"])(
+    "finds symlink-equivalent sessions after 600 unrelated rows through the %s path",
+    async (accessPath) => {
+      const root = await mkdtemp(path.join(tmpdir(), "codex-import-symlink-"));
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+      const real = path.join(root, "项目");
+      const alias = path.join(root, "项目别名");
+      await mkdir(real);
+      await symlink(real, alias, "junction");
+      const threads = threadsUsedInReverseCreationOrder(635);
+      for (const [index, thread] of threads.entries()) {
+        const projectPath = index % 2 ? real : alias;
+        thread.cwd = index < 600 ? path.join(root, "other-project") : projectPath;
+      }
+      const sizes: number[] = [];
+      const ids: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const appServer = createFakeCodexAppServer({
+          "thread/list": cappedThreadListHandler(threads),
+        });
+        const page = await createProviderWithFakeAppServer(appServer).listImportableSessionsPage({
+          cwd: accessPath === "real" ? real : alias,
+          limit: 100,
+          cursor,
+        });
+        sizes.push(page.sessions.length);
+        ids.push(...page.sessions.map((session) => session.providerHandleId));
+        cursor = page.nextCursor;
+        expect(appServer.requests().map((request) => request.method)).toEqual([
+          "initialize",
+          "initialized",
+          "thread/list",
+        ]);
+        appServer.assertNoErrors();
+      } while (cursor);
+      expect(sizes).toEqual([0, 0, 0, 0, 0, 0, 35]);
+      expect(ids).toEqual(threads.slice(600).map((thread) => thread.id));
+    },
+  );
+
+  test("reports invalid responses and repeated cursors as errors rather than exhaustion", async () => {
+    const pageServer = createFakeCodexAppServer({
+      "thread/list": () => ({ data: [], nextCursor: "stuck" }),
+    });
+    const page = await createProviderWithFakeAppServer(pageServer).listImportableSessionsPage({
+      limit: 100,
+    });
+    expect(page.sessions).toEqual([]);
+    expect(page.nextCursor).toEqual(expect.any(String));
+    const stuckServer = createFakeCodexAppServer({
+      "thread/list": () => ({ data: [], nextCursor: "stuck" }),
+    });
+    await expect(
+      createProviderWithFakeAppServer(stuckServer).listImportableSessionsPage({
+        cursor: page.nextCursor,
+      }),
+    ).rejects.toThrow("repeated session cursor");
+    const invalidServer = createFakeCodexAppServer({
+      "thread/list": () => ({ error: "unavailable" }),
+    });
+    await expect(
+      createProviderWithFakeAppServer(invalidServer).listImportableSessionsPage({ limit: 100 }),
+    ).rejects.toThrow();
+    pageServer.assertNoErrors();
+    stuckServer.assertNoErrors();
+    invalidServer.assertNoErrors();
   });
 });
 
@@ -9030,4 +9455,267 @@ describe("legacy empty additions", () => {
     );
     expect(item.detail.unifiedDiff).toContain("diff --git a/second.txt b/second.txt");
   });
+});
+
+import { resolveCodexStorageEnvironment, findCodexRollout } from "./codex/storage-context.js";
+
+describe("fork baseline contracts", () => {
+  test("models on later pages retain their service tiers and malformed pages fail", async () => {
+    const fast = { id: "priority", name: "Priority", description: "Fast processing" };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ data: [{ id: "first" }], nextCursor: "page2" })
+      .mockResolvedValueOnce({ data: [{ id: "second", serviceTiers: [fast] }], nextCursor: null });
+    expect(await readCodexModels({ request })).toEqual([
+      { id: "first" },
+      { id: "second", serviceTiers: [fast] },
+    ]);
+    expect(request.mock.calls).toEqual([
+      ["model/list", {}],
+      ["model/list", { cursor: "page2" }],
+    ]);
+    await expect(readCodexModels({ request: async () => ({ data: "invalid" }) })).rejects.toThrow();
+    await expect(
+      readCodexModels({ request: async () => ({ error: "unavailable" }) }),
+    ).rejects.toThrow();
+    await expect(
+      readCodexModels({ request: async () => ({ data: [], nextCursor: "repeat" }) }),
+    ).rejects.toThrow("repeated model cursor");
+  });
+
+  test("native fork boundaries cross pages and reject the active turn", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({
+        data: [{ turnId: "active", item: { id: "prompt" } }],
+        nextCursor: "next",
+      })
+      .mockResolvedValueOnce({ data: [{ turnId: "completed", item: { id: "answer" } }] })
+      .mockResolvedValueOnce({ data: [{ id: "completed", status: "completed" }] });
+    expect(
+      await resolveCodexForkBeforeTurnId({
+        threadId: "source",
+        boundaryMessageId: "answer",
+        activeTurnId: "active",
+        request,
+      }),
+    ).toBe("active");
+    expect(request.mock.calls[0]).toEqual([
+      "thread/items/list",
+      { threadId: "source", limit: 100, sortDirection: "desc" },
+    ]);
+    await expect(
+      resolveCodexForkBeforeTurnId({
+        threadId: "source",
+        boundaryMessageId: "answer",
+        activeTurnId: "active",
+        request: async () => ({ data: [{ turnId: "active", item: { id: "answer" } }] }),
+      }),
+    ).rejects.toThrow("finish");
+  });
+
+  test("native fork checks the final turn and rejects removed messages without display history", async () => {
+    const resolve = (status: string, boundaryMessageId = "answer") =>
+      resolveCodexForkBeforeTurnId({
+        threadId: "source",
+        boundaryMessageId,
+        request: async (method) =>
+          method === "thread/items/list"
+            ? { data: [{ turnId: "last", item: { id: "answer" } }] }
+            : { data: [{ id: "last", status }] },
+      });
+    await expect(resolve("completed")).resolves.toBeUndefined();
+    await expect(resolve("inProgress")).rejects.toThrow("finish");
+    await expect(resolve("completed", "removed-by-rewind")).rejects.toThrow("completed turn");
+  });
+
+  test("failed rewind history leaves the original native identity and history usable", async () => {
+    let historyUnavailable = true;
+    const appServer = createFakeCodexAppServer({
+      "thread/read": (params) => {
+        if (historyUnavailable && (params as { threadId: string }).threadId === "forked-thread")
+          return { __jsonRpcError: { code: -32603, message: "history unavailable" } };
+        return { thread: { id: "thread-1", historyMode: "legacy", turns: [] } };
+      },
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig(),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      await session.startTurn("remember this");
+      emitCodexUserMessage(appServer, { id: "rewind-user", text: "remember this" });
+      appServer.completeTurn();
+      const original = session.describePersistence()?.sessionId;
+      await expect(session.revertConversation({ messageId: "rewind-user" })).rejects.toThrow(
+        "history unavailable",
+      );
+      expect(session.describePersistence()?.sessionId).toBe(original);
+      historyUnavailable = false;
+      await session.revertConversation({ messageId: "rewind-user" });
+      expect(session.describePersistence()?.sessionId).toBe("forked-thread");
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("turn completion settles an unfinished root tool without completing its child", async () => {
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const access = asInternals(session);
+    await access.handleNotification("item/started", {
+      threadId: "test-thread",
+      turnId: "test-turn",
+      item: {
+        id: "root-command",
+        type: "commandExecution",
+        command: "sleep 10",
+        cwd: "/tmp",
+        status: "inProgress",
+      },
+    });
+    await access.handleNotification("turn/completed", {
+      threadId: "test-thread",
+      turn: { id: "test-turn", status: "completed" },
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({
+          callId: "root-command",
+          status: "canceled",
+          metadata: expect.objectContaining({ completionUnobserved: true }),
+        }),
+      }),
+    );
+  });
+});
+
+describe("project Codex storage", () => {
+  test("catalog keys track ancestor config content even when timestamps and size are unchanged", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-codex-catalog-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const home = path.join(root, "profile");
+    const cwd = path.join(root, "project", "nested");
+    const config = path.join(root, "project", ".codex", "config.toml");
+    mkdirSync(home);
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(path.dirname(config));
+    writeFileSync(config, 'model = "model-one"');
+    const original = await stat(config);
+    const provider = new CodexAppServerAgentClient(createTestLogger(), {
+      env: { CODEX_HOME: home },
+    });
+    const before = await provider.getCatalogCacheKey({ scope: "workspace", cwd });
+    writeFileSync(config, 'model = "model-two"');
+    await utimes(config, original.atime, original.mtime);
+    expect(await provider.getCatalogCacheKey({ scope: "workspace", cwd })).not.toBe(before);
+  });
+
+  test("worktrees share durable native storage while separate projects stay isolated", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-codex-storage-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const project = path.join(root, "project");
+    const other = path.join(root, "other");
+    const checkout = path.join(root, "checkout");
+    mkdirSync(project);
+    mkdirSync(other);
+    execFileSync("git", ["init", "-q", project]);
+    execFileSync("git", [
+      "-C",
+      project,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "init",
+    ]);
+    execFileSync("git", ["-C", project, "worktree", "add", "-q", "-b", "other", checkout]);
+    const user = path.join(root, "user");
+    mkdirSync(path.join(user, "skills"), { recursive: true });
+    writeFileSync(path.join(user, "auth.json"), "fixture credential");
+    const env = { CODEX_HOME: user, PASEO_CODEX_STORAGE: "project" };
+    const first = await resolveCodexStorageEnvironment(env, project);
+    const second = await resolveCodexStorageEnvironment(env, checkout);
+    const separate = await resolveCodexStorageEnvironment(env, other);
+    expect(second.CODEX_HOME).toBe(first.CODEX_HOME);
+    expect(separate.CODEX_HOME).not.toBe(first.CODEX_HOME);
+    expect(first.CODEX_HOME).toContain(path.join(project, ".git", "paseo", "codex"));
+    expect(await readlink(path.join(first.CODEX_HOME, "auth.json"))).toBe(
+      path.join(user, "auth.json"),
+    );
+    expect(await readlink(path.join(first.CODEX_HOME, "skills"))).toBe(path.join(user, "skills"));
+    const rolloutDir = path.join(first.CODEX_HOME, "sessions", "2026");
+    mkdirSync(rolloutDir, { recursive: true });
+    const rollout = path.join(rolloutDir, "rollout-native-123.jsonl");
+    writeFileSync(rollout, "fixture history");
+    execFileSync("git", ["-C", project, "worktree", "remove", checkout]);
+    const restored = await resolveCodexStorageEnvironment(env, checkout, first.CODEX_HOME, true);
+    expect(restored.CODEX_HOME).toBe(first.CODEX_HOME);
+    expect(await findCodexRollout(restored.CODEX_HOME, "native-123")).toBe(rollout);
+    expect(readFileSync(path.join(user, "auth.json"), "utf8")).toBe("fixture credential");
+    expect(existsSync(path.join(user, "sessions"))).toBe(false);
+  });
+
+  test("sharing is selectable and user-owned local content survives reconciliation", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-codex-sharing-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const env = {
+      CODEX_HOME: path.join(root, "user"),
+      PASEO_CODEX_STORAGE: "project",
+      PASEO_CODEX_SHARED_RESOURCES: "skills",
+    };
+    const first = await resolveCodexStorageEnvironment(env, root);
+    expect(existsSync(path.join(first.CODEX_HOME, "auth.json"))).toBe(false);
+    await unlink(path.join(first.CODEX_HOME, "skills"));
+    mkdirSync(path.join(first.CODEX_HOME, "skills"));
+    writeFileSync(path.join(first.CODEX_HOME, "skills", "user-owned"), "keep");
+    await resolveCodexStorageEnvironment({ ...env, PASEO_CODEX_SHARED_RESOURCES: "" }, root);
+    expect(readFileSync(path.join(first.CODEX_HOME, "skills", "user-owned"), "utf8")).toBe("keep");
+  });
+
+  test("enabling project storage leaves legacy handles in the global home", async () => {
+    const env = { CODEX_HOME: "/fixture/old-codex", PASEO_CODEX_STORAGE: "project" };
+    const resolved = await resolveCodexStorageEnvironment(
+      env,
+      "/removed-worktree",
+      undefined,
+      true,
+    );
+    expect(resolved.CODEX_HOME).toBe(env.CODEX_HOME);
+    await expect(findCodexRollout(env.CODEX_HOME, "../escape")).rejects.toThrow(
+      "Invalid Codex session identifier",
+    );
+  });
+});
+
+test("model catalog does not add configured reasoning levels to unsupported models", async () => {
+  const appServer = createFakeCodexAppServer({
+    "model/list": () => ({
+      data: [
+        {
+          id: "limited",
+          isDefault: true,
+          defaultReasoningEffort: "low",
+          supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Low reasoning" }],
+        },
+      ],
+    }),
+    "config/read": () => ({ config: { model: "limited", model_reasoning_effort: "xhigh" } }),
+  });
+  const catalog = await createProviderWithFakeAppServer(appServer).fetchCatalog({
+    scope: "global",
+    force: true,
+  });
+  expect(catalog.models[0]?.thinkingOptions).toEqual([
+    { id: "low", label: "low", description: "Low reasoning", isDefault: true },
+  ]);
+  expect(catalog.models[0]?.defaultThinkingOptionId).toBe("low");
+  appServer.assertNoErrors();
 });

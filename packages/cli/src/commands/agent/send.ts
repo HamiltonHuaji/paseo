@@ -1,3 +1,4 @@
+import { resolveCallerAgentId } from "../../utils/caller-agent.js";
 import { type Command, Option } from "commander";
 import type { AgentActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import { collectMultiple } from "../../utils/command-options.js";
@@ -218,7 +219,7 @@ export async function runSendCommand(
     const images =
       options.image && options.image.length > 0 ? await readImageFiles(options.image) : undefined;
 
-    const sourceAgentId = process.env.PASEO_AGENT_ID?.trim() || undefined;
+    const sourceAgentId = await resolveCallerAgentId(client);
     // Send the message
     const receipt = await client.sendAgentMessage(agentIdArg, promptInput, {
       images,

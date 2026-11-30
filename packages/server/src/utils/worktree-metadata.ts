@@ -4,6 +4,7 @@ import { constants } from "node:fs";
 import pLimit from "p-limit";
 import { dirname, isAbsolute, join, resolve } from "path";
 import { z } from "zod";
+import { mergePersistedRecord } from "../server/persisted-record.js";
 
 const MAX_WORKTREE_METADATA_BYTES = 64 * 1024;
 
@@ -506,7 +507,14 @@ async function writePaseoWorktreeMetadataFile(
   metadata: PaseoWorktreeMetadata,
 ): Promise<void> {
   const metadataPath = await getPaseoWorktreeMetadataPath(worktreeRoot);
-  const contents = `${JSON.stringify(metadata, null, 2)}\n`;
+  let persisted: unknown = metadata;
+  try {
+    const raw: unknown = JSON.parse(await readBoundedFile(metadataPath));
+    persisted = mergePersistedRecord(raw, PaseoWorktreeMetadataSchema.parse(raw), metadata);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const contents = `${JSON.stringify(persisted, null, 2)}\n`;
   if (Buffer.byteLength(contents) > MAX_WORKTREE_METADATA_BYTES) {
     throw new Error(`Invalid Paseo worktree metadata file: ${metadataPath}`);
   }

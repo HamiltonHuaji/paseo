@@ -1,3 +1,4 @@
+import { providerFetch } from "@getpaseo/plugin/server/provider-network";
 import { z } from "zod";
 import {
   hashAccountKey,
@@ -31,7 +32,7 @@ export async function discover(install = installedOpenCode()): Promise<UsageAcco
 
 export async function fetchUsage(
   input: Input,
-  fetchApi: typeof fetch = fetch,
+  fetchApi: typeof fetch = providerFetch,
   install = installedOpenCode(),
 ): Promise<UsageReport> {
   const logins = await readLogins(install, input.store);

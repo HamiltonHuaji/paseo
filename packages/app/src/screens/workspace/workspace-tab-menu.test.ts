@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   buildWorkspaceDesktopTabActions,
+  moveWorkspaceTabToEdge,
   buildWorkspaceTabMenuEntries,
 } from "@/screens/workspace/workspace-tab-menu";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
@@ -15,10 +16,59 @@ function createAgentTab(): WorkspaceTabDescriptor {
 }
 
 describe("buildWorkspaceTabMenuEntries", () => {
+  it.each(["desktop-rail", "mobile"] as const)(
+    "uses vertical ordering and disables edge actions on %s",
+    (surface) => {
+      const onMoveTabToEnd = vi.fn();
+      const entries = buildWorkspaceTabMenuEntries({
+        surface,
+        tab: createAgentTab(),
+        index: 0,
+        tabCount: 3,
+        menuTestIDBase: "test",
+        onCopyResumeCommand: vi.fn(),
+        onCopyAgentId: vi.fn(),
+        onCopyTerminalId: vi.fn(),
+        onCopyFilePath: vi.fn(),
+        onRevealFileInExplorer: vi.fn(),
+        onReloadAgent: vi.fn(),
+        onRenameTab: vi.fn(),
+        onCloseTab: vi.fn(),
+        onMoveTabToStart: vi.fn(),
+        onMoveTabToEnd,
+        onCloseTabsBefore: vi.fn(),
+        onCloseTabsAfter: vi.fn(),
+        onCloseOtherTabs: vi.fn(),
+      }).filter((entry) => entry.kind === "item");
+      expect(entries.find((entry) => entry.key === "move-to-start")?.disabled).toBe(true);
+      const end = entries.find((entry) => entry.key === "move-to-end");
+      expect(end?.disabled).toBe(false);
+      end?.onSelect();
+      expect(onMoveTabToEnd).toHaveBeenCalledWith("agent_123");
+      expect(entries.find((entry) => entry.testID === "test-close-above")?.label).toBe(
+        "Close tabs above",
+      );
+      expect(entries.find((entry) => entry.testID === "test-close-below")?.label).toBe(
+        "Close tabs below",
+      );
+    },
+  );
+
+  it("moves the real tab identity through the complete order", () => {
+    const tabs = ["a", "b", "c"].map((id) =>
+      Object.assign(createAgentTab(), { tabId: id, key: id }),
+    );
+    const moved = moveWorkspaceTabToEdge(tabs, "b", "end");
+    expect(moved.map((tab) => tab.tabId)).toEqual(["a", "c", "b"]);
+    expect(moved[2]).toBe(tabs[1]);
+    expect(moveWorkspaceTabToEdge(tabs, "a", "start")).toBe(tabs);
+  });
+
   it("uses desktop tab ordering labels for desktop menus", () => {
     const onCopyResumeCommand = vi.fn();
     const onCopyAgentId = vi.fn();
     const onCopyFilePath = vi.fn();
+    const onRevealFileInExplorer = vi.fn();
     const onReloadAgent = vi.fn();
     const onRenameTab = vi.fn();
     const onCloseTab = vi.fn();
@@ -36,6 +86,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
       onCopyAgentId,
       onCopyTerminalId: vi.fn(),
       onCopyFilePath,
+      onRevealFileInExplorer,
       onReloadAgent,
       onRenameTab,
       onCloseTab,
@@ -67,6 +118,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onCopyFilePath: vi.fn(),
+      onRevealFileInExplorer: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab: vi.fn(),
       onCloseTab: vi.fn(),
@@ -103,6 +155,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onCopyFilePath: vi.fn(),
+      onRevealFileInExplorer: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab: vi.fn(),
       onCloseTab: vi.fn(),
@@ -132,6 +185,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onCopyFilePath: vi.fn(),
+      onRevealFileInExplorer: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab: vi.fn(),
       onCloseTab: vi.fn(),
@@ -162,6 +216,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onCopyFilePath: vi.fn(),
+      onRevealFileInExplorer: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab,
       onCloseTab: vi.fn(),
@@ -198,6 +253,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
       onCopyAgentId: vi.fn(),
       onCopyTerminalId,
       onCopyFilePath: vi.fn(),
+      onRevealFileInExplorer: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab,
       onCloseTab: vi.fn(),
@@ -233,6 +289,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
 
   it("includes copy file path for file tabs", () => {
     const onCopyFilePath = vi.fn();
+    const onRevealFileInExplorer = vi.fn();
     const fileTab: WorkspaceTabDescriptor = {
       key: "file_abc",
       tabId: "file_abc",
@@ -249,6 +306,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onCopyFilePath,
+      onRevealFileInExplorer,
       onReloadAgent: vi.fn(),
       onRenameTab: vi.fn(),
       onCloseTab: vi.fn(),
@@ -272,6 +330,13 @@ describe("buildWorkspaceTabMenuEntries", () => {
     }
     copyFilePathEntry.onSelect();
     expect(onCopyFilePath).toHaveBeenCalledWith("/some/path.ts");
+    expect(onRevealFileInExplorer).not.toHaveBeenCalled();
+    const revealEntry = entries.find(
+      (entry) => entry.kind === "item" && entry.key === "reveal-in-explorer",
+    );
+    if (!revealEntry || revealEntry.kind !== "item") throw new Error("Reveal entry missing");
+    revealEntry.onSelect();
+    expect(onRevealFileInExplorer).toHaveBeenCalledWith("/some/path.ts");
     expect(entries[1]).toEqual({ kind: "file-panel-open-with", key: "file-panel-open-with" });
   });
 
@@ -293,6 +358,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onCopyFilePath: vi.fn(),
+      onRevealFileInExplorer: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab: vi.fn(),
       onCloseTab: vi.fn(),
@@ -324,6 +390,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
       onCopyAgentId: vi.fn(),
       onCopyTerminalId: vi.fn(),
       onCopyFilePath: vi.fn(),
+      onRevealFileInExplorer: vi.fn(),
       onReloadAgent: vi.fn(),
       onRenameTab: vi.fn(),
       onCloseTab: vi.fn(),

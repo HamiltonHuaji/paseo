@@ -1,3 +1,7 @@
+import {
+  providerProxyEnvironment,
+  providerNetworkKey,
+} from "@getpaseo/plugin/server/provider-network";
 import { createHash } from "node:crypto";
 import type { AgentUsageSession } from "../../agent/agent-sdk-types.js";
 import type { UsageScope } from "@getpaseo/plugin/server/usage";
@@ -18,10 +22,11 @@ export interface UsageSource {
   /** Provider IDs associated with this source, used as a hint for default visibility. */
   providers?: readonly string[];
   discover(scope: UsageScope): Promise<unknown>;
-  fetch(input: unknown): Promise<unknown>;
+  fetch(input: unknown, networkEnv?: Record<string, string>): Promise<unknown>;
 }
 
 interface Login {
+  networkEnv: Record<string, string>;
   input: unknown;
   harness: string;
   provider?: string;
@@ -183,6 +188,7 @@ export class UsageSourceRegistry {
       this.byAgent.delete(agentId);
       return new Map();
     }
+    const networkKey = providerNetworkKey(session.env);
     const previous = this.byAgent.get(agentId);
     const reports = await this.discover({
       kind: "session",
@@ -195,7 +201,8 @@ export class UsageSourceRegistry {
     if (
       current?.sessionKey !== session.sessionKey ||
       current.provider !== session.provider ||
-      current.model !== session.model
+      current.model !== session.model ||
+      providerNetworkKey(current.env) !== networkKey
     ) {
       if (this.byAgent.get(agentId) === previous) this.byAgent.delete(agentId);
       return new Map();
@@ -239,6 +246,7 @@ export class UsageSourceRegistry {
     scope: UsageScope,
     previous: ReadonlyMap<string, KnownReport> = new Map(),
   ): Promise<Map<string, KnownReport>> {
+    const networkEnv = providerProxyEnvironment(scope.kind === "session" ? scope.env : process.env);
     const discovered = await Promise.all(
       [...this.sources.values()].map(async (source) => {
         const reports = new Map<string, KnownReport>();
@@ -262,6 +270,7 @@ export class UsageSourceRegistry {
               input: account.input,
               harness: account.harness ?? source.label,
               ...(account.provider ? { provider: account.provider } : {}),
+              networkEnv,
             };
             if (known) {
               if (!known.logins.some((existing) => loginKey(existing) === loginKey(login)))
@@ -273,7 +282,20 @@ export class UsageSourceRegistry {
           // A failed store read does not confirm removal. Session discovery has no previous
           // mapping because a resumed agent may use a different launch environment.
           for (const [id, report] of previous) {
-            if (report.source === source) reports.set(id, report);
+            if (report.source === source) {
+              const [first, ...rest] = report.logins;
+              reports.set(id, {
+                ...report,
+                logins: [
+                  { ...first, networkEnv },
+                  ...rest.map((login) => ({
+                    input: login.input,
+                    harness: login.harness,
+                    networkEnv,
+                  })),
+                ],
+              });
+            }
           }
         }
         return reports;
@@ -366,7 +388,7 @@ export class UsageSourceRegistry {
     this.cache.set(id, { at, entry });
   }
 
-  private async fetchBeforeDeadline(source: UsageSource, input: unknown): Promise<UsageReport> {
+  private async fetchBeforeDeadline(source: UsageSource, login: Login): Promise<UsageReport> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<UsageReport>((resolve) => {
       timer = setTimeout(
@@ -375,7 +397,7 @@ export class UsageSourceRegistry {
       );
     });
     try {
-      return await Promise.race([this.fetchLogin(source, input), deadline]);
+      return await Promise.race([this.fetchLogin(source, login), deadline]);
     } finally {
       clearTimeout(timer);
     }
@@ -386,9 +408,7 @@ export class UsageSourceRegistry {
   ): Promise<Pick<UsageReportEntry, "report" | "loginErrors">> {
     // Start each login within the same deadline window, then prefer discovery order.
     // Sequential deadlines can exceed the client's RPC timeout before all errors arrive.
-    const attempts = known.logins.map((login) =>
-      this.fetchBeforeDeadline(known.source, login.input),
-    );
+    const attempts = known.logins.map((login) => this.fetchBeforeDeadline(known.source, login));
     const loginErrors: NonNullable<UsageReportEntry["loginErrors"]> = [];
     for (const [index, login] of known.logins.entries()) {
       const report = await attempts[index]!;
@@ -400,9 +420,9 @@ export class UsageSourceRegistry {
     return { report: loginErrors[loginErrors.length - 1]!.report, loginErrors };
   }
 
-  private async fetchLogin(source: UsageSource, input: unknown): Promise<UsageReport> {
+  private async fetchLogin(source: UsageSource, login: Login): Promise<UsageReport> {
     try {
-      return UsageReportSchema.parse(await source.fetch(input));
+      return UsageReportSchema.parse(await source.fetch(login.input, login.networkEnv));
     } catch (error) {
       this.logger.warn({ sourceId: source.id, err: error }, "Usage fetch failed");
       return { status: "error", error: error instanceof Error ? error.message : String(error) };

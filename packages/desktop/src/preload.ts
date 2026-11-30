@@ -1,3 +1,4 @@
+import type { DaemonPackageDownload, DaemonUpdatePackage } from "@getpaseo/protocol/daemon-updates";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { BrowserKeyboardPolicy } from "./features/browser-keyboard/index.js";
 import type {
@@ -38,6 +39,19 @@ interface AttachedBrowserRegistration {
 }
 
 contextBridge.exposeInMainWorld("paseoDesktop", {
+  daemonPackage: {
+    prepare: (serverId: string) =>
+      ipcRenderer.invoke("paseo:daemonPackage:prepare", serverId) as Promise<DaemonUpdatePackage>,
+    status: (serverId: string) =>
+      ipcRenderer.invoke(
+        "paseo:daemonPackage:status",
+        serverId,
+      ) as Promise<DaemonPackageDownload | null>,
+    read: (serverId: string, offset: number) =>
+      ipcRenderer.invoke("paseo:daemonPackage:read", { serverId, offset }) as Promise<string>,
+    cancel: (serverId: string) =>
+      ipcRenderer.invoke("paseo:daemonPackage:cancel", serverId) as Promise<void>,
+  },
   platform: process.platform,
   windowChromeMode: readWindowChromeMode(),
   browserHostLabel: readArgValue("--paseo-browser-host-label="),
@@ -104,6 +118,88 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
   opener: {
     openUrl: (url: string) => ipcRenderer.invoke("paseo:opener:openUrl", url),
   },
+  tunnel: {
+    ensure: (input: {
+      serverId: string;
+      connection:
+        | {
+            type: "relay";
+            relayEndpoint: string;
+            useTls?: boolean;
+            daemonPublicKeyB64: string;
+            password?: string;
+          }
+        | {
+            type: "directTcp";
+            endpoint: string;
+            useTls?: boolean;
+            password?: string;
+          };
+      target: { type: "tcp"; host: string; port: number } | { type: "service"; name: string };
+    }) => ipcRenderer.invoke("paseo:tunnel:ensure", input) as Promise<{ origin: string }>,
+    updateRoute: (input: {
+      serverId: string;
+      connection:
+        | {
+            type: "relay";
+            relayEndpoint: string;
+            useTls?: boolean;
+            daemonPublicKeyB64: string;
+            password?: string;
+          }
+        | {
+            type: "directTcp";
+            endpoint: string;
+            useTls?: boolean;
+            password?: string;
+          };
+      target: { type: "tcp"; host: string; port: number } | { type: "service"; name: string };
+    }) => ipcRenderer.invoke("paseo:tunnel:updateRoute", input) as Promise<{ updated: boolean }>,
+  },
+  viewerHttp: {
+    isReachable: (origin: string) =>
+      ipcRenderer.invoke("paseo:viewerHttp:isReachable", origin) as Promise<boolean>,
+    getState: () => ipcRenderer.invoke("paseo:viewerHttp:getState") as Promise<unknown>,
+    syncHosts: (serverIds: string[]) =>
+      ipcRenderer.invoke("paseo:viewerHttp:syncHosts", serverIds) as Promise<void>,
+    ensure: (input: {
+      serverId: string;
+      routeGeneration?: number;
+      connection:
+        | {
+            type: "relay";
+            relayEndpoint: string;
+            useTls?: boolean;
+            daemonPublicKeyB64: string;
+            password?: string;
+          }
+        | {
+            type: "directTcp";
+            endpoint: string;
+            useTls?: boolean;
+            password?: string;
+          };
+    }) => ipcRenderer.invoke("paseo:viewerHttp:ensure", input) as Promise<{ origin: string }>,
+    updateRoute: (input: {
+      serverId: string;
+      routeGeneration?: number;
+      connection:
+        | {
+            type: "relay";
+            relayEndpoint: string;
+            useTls?: boolean;
+            daemonPublicKeyB64: string;
+            password?: string;
+          }
+        | {
+            type: "directTcp";
+            endpoint: string;
+            useTls?: boolean;
+            password?: string;
+          };
+    }) =>
+      ipcRenderer.invoke("paseo:viewerHttp:updateRoute", input) as Promise<{ updated: boolean }>,
+  },
   editor: {
     listTargets: (input?: { workspacePath?: string }) =>
       ipcRenderer.invoke("paseo:editor:listTargets", input),
@@ -114,6 +210,10 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       line?: number;
       column?: number;
     }) => ipcRenderer.invoke("paseo:editor:openTarget", input),
+  },
+  skillRepositories: {
+    execute: (input: { job: unknown; subscription: unknown }) =>
+      ipcRenderer.invoke("paseo:skill-repository:execute", input),
   },
   webUtils: {
     getPathForFile: (file: File) => webUtils.getPathForFile(file),

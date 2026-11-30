@@ -9,9 +9,36 @@ import {
   encodeTerminalStreamFrame,
   FileTransferOpcode,
   TerminalStreamOpcode,
+  encodeViewerHttpFrame,
+  ViewerHttpOpcode,
+  encodeTunnelStreamFrame,
+  TunnelStreamOpcode,
 } from "./index.js";
 
 describe("binary frame demux", () => {
+  it("keeps Viewer, tunnel, plugin and diff namespaces distinct", () => {
+    const payload = new Uint8Array([1, 2]);
+    const viewer = encodeViewerHttpFrame({
+      opcode: ViewerHttpOpcode.Data,
+      requestId: "r",
+      payload,
+    });
+    expect(viewer[0]).toBe(0x60);
+    expect(decodeBinaryFrame(viewer)).toEqual({
+      kind: "viewer_http",
+      frame: { opcode: ViewerHttpOpcode.Data, requestId: "r", payload },
+    });
+    const tunnel = encodeTunnelStreamFrame({
+      opcode: TunnelStreamOpcode.Data,
+      tunnelId: "t",
+      payload,
+    });
+    expect(tunnel[0]).toBe(0x70);
+    expect(decodeBinaryFrame(tunnel)?.kind).toBe("tunnel");
+    expect(decodeBinaryFrame(new Uint8Array([0x20, 1, 0x70, 1, 2]))?.kind).toBe("plugin");
+    expect(() => decodeBinaryFrame(new Uint8Array([0x40, 1, 0x70, 1, 2]))).toThrow();
+  });
+
   it("routes terminal frames by opcode", () => {
     expect(
       decodeBinaryFrame(

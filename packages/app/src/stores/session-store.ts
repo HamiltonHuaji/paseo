@@ -1,3 +1,4 @@
+import type { AgentExperimentTouch } from "@getpaseo/protocol/experiments";
 import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
@@ -39,6 +40,7 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type {
   AgentBackgroundWorkSummary,
+  AgentSnapshotPayload,
   ServerInfoStatusPayload,
   ProjectPlacementPayload,
   ServerCapabilities,
@@ -86,6 +88,9 @@ export interface Agent {
   createdAt: Date;
   updatedAt: Date;
   lastUserMessageAt: Date | null;
+  lastAssistantMessageAt?: Date | null;
+  forkedFrom?: AgentSnapshotPayload["forkedFrom"];
+  sessionLineage?: AgentSnapshotPayload["sessionLineage"];
   lastActivityAt: Date;
   capabilities: AgentCapabilityFlags;
   currentModeId: string | null;
@@ -115,6 +120,7 @@ export interface Agent {
   labels: Record<string, string>;
   metadata?: Record<string, JsonValue>;
   projectPlacement?: ProjectPlacementPayload | null;
+  experimentTouches?: AgentExperimentTouch[];
 }
 
 export interface WorkspaceDescriptor {
@@ -288,14 +294,17 @@ export interface AgentFileExplorerState {
   history: string[];
   lastVisitedPath: string;
   selectedEntryPath: string | null;
+  pendingRevealPath?: string | null;
 }
 
 export interface DaemonServerInfo {
+  distribution?: ServerInfoStatusPayload["distribution"];
   serverId: string;
   hostname: string | null;
   version: string | null;
   machineKind?: string | null;
   desktopManaged?: boolean;
+  experimentViewer?: ServerInfoStatusPayload["experimentViewer"];
   capabilities?: ServerCapabilities;
   features?: ServerInfoStatusPayload["features"];
 }
@@ -306,9 +315,11 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
     hostname: serverInfo.hostname ?? null,
     version: serverInfo.version ?? null,
     ...(serverInfo.machineKind !== undefined ? { machineKind: serverInfo.machineKind } : {}),
+    ...(serverInfo.distribution ? { distribution: serverInfo.distribution } : {}),
     ...(serverInfo.desktopManaged !== undefined
       ? { desktopManaged: serverInfo.desktopManaged }
       : {}),
+    ...(serverInfo.experimentViewer ? { experimentViewer: serverInfo.experimentViewer } : {}),
     ...(serverInfo.capabilities ? { capabilities: serverInfo.capabilities } : {}),
     ...(serverInfo.features ? { features: serverInfo.features } : {}),
   };
@@ -626,6 +637,7 @@ interface SessionStoreActions {
   ) => void;
   bumpHistorySyncGeneration: (serverId: string) => void;
   markAgentHistorySynchronized: (serverId: string, agentId: string) => void;
+  markAgentHistoryUnsynchronized: (serverId: string, agentId: string) => void;
   setAgentAuthoritativeHistoryApplied: (
     serverId: string,
     agentId: string,
@@ -787,11 +799,16 @@ function areServerInfoFeaturesEqual(
   return JSON.stringify(current ?? null) === JSON.stringify(next ?? null);
 }
 
+function normalizedServerInfoText(value: string | null | undefined): string | null {
+  return value?.trim() || null;
+}
+
 function isSessionServerInfoUnchanged(input: {
   currentServerInfo: SessionState["serverInfo"] | undefined;
   nextHostname: string | null;
   nextVersion: string | null;
   nextMachineKind: string | null;
+  nextDistribution: ServerInfoStatusPayload["distribution"] | undefined;
   nextDesktopManaged: boolean | undefined;
   nextCapabilities: ServerCapabilities | undefined;
   nextFeatures: ServerInfoStatusPayload["features"] | undefined;
@@ -802,18 +819,21 @@ function isSessionServerInfoUnchanged(input: {
     nextHostname,
     nextVersion,
     nextMachineKind,
+    nextDistribution,
     nextDesktopManaged,
     nextCapabilities,
     nextFeatures,
   } = input;
-  const prevHostname = currentServerInfo?.hostname?.trim() || null;
-  const prevVersion = currentServerInfo?.version?.trim() || null;
-  const prevMachineKind = currentServerInfo?.machineKind?.trim() || null;
+  const prevHostname = normalizedServerInfoText(currentServerInfo?.hostname);
+  const prevVersion = normalizedServerInfoText(currentServerInfo?.version);
+  const prevMachineKind = normalizedServerInfoText(currentServerInfo?.machineKind);
   return (
     currentServerInfo?.serverId === input.nextServerId &&
     prevHostname === nextHostname &&
     prevVersion === nextVersion &&
     prevMachineKind === nextMachineKind &&
+    JSON.stringify(currentServerInfo?.distribution ?? null) ===
+      JSON.stringify(nextDistribution ?? null) &&
     currentServerInfo?.desktopManaged === nextDesktopManaged &&
     areServerCapabilitiesEqual(currentServerInfo?.capabilities, nextCapabilities) &&
     areServerInfoFeaturesEqual(currentServerInfo?.features, nextFeatures)
@@ -953,6 +973,7 @@ export const useSessionStore = create<SessionStore>()(
           const nextHostname = info.hostname?.trim() || null;
           const nextVersion = info.version?.trim() || null;
           const nextMachineKind = info.machineKind?.trim() || null;
+          const nextDistribution = info.distribution;
           const nextDesktopManaged = info.desktopManaged;
           const nextCapabilities = info.capabilities;
           const nextFeatures = info.features;
@@ -963,6 +984,7 @@ export const useSessionStore = create<SessionStore>()(
               nextHostname,
               nextVersion,
               nextMachineKind,
+              nextDistribution,
               nextDesktopManaged,
               nextCapabilities,
               nextFeatures,
@@ -983,6 +1005,7 @@ export const useSessionStore = create<SessionStore>()(
                   hostname: nextHostname,
                   version: nextVersion,
                   ...(nextMachineKind !== null ? { machineKind: nextMachineKind } : {}),
+                  ...(nextDistribution ? { distribution: nextDistribution } : {}),
                   ...(nextDesktopManaged !== undefined
                     ? { desktopManaged: nextDesktopManaged }
                     : {}),
@@ -1470,6 +1493,22 @@ export const useSessionStore = create<SessionStore>()(
                 ...session,
                 historySyncGeneration: nextGeneration,
               },
+            },
+          };
+        });
+      },
+
+      markAgentHistoryUnsynchronized: (serverId, agentId) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session?.agentHistorySyncGeneration.has(agentId)) return prev;
+          const generations = new Map(session.agentHistorySyncGeneration);
+          generations.delete(agentId);
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: { ...session, agentHistorySyncGeneration: generations },
             },
           };
         });

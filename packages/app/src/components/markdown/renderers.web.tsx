@@ -1,5 +1,5 @@
 import { Text } from "react-native";
-import { forwardRef, useCallback, useMemo, useState, type ComponentProps } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type {
   CodeBlockRendererProps,
   LinkRendererProps,
@@ -9,7 +9,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useFileLink } from "@/assistant-file-links";
 import { MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE } from "@/assistant-selection-copy/markup";
 import { useForgeShorthand } from "@/git/forge-shorthand";
-import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
+import { HoverCard, HoverCardTrigger, HoverCardContent } from "@/components/ui/hover-card";
 import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
 import type { Theme } from "@/styles/theme";
 import { MermaidFence } from "./fence/mermaid";
@@ -73,38 +73,22 @@ function WebLink({ link, anchorProps, children }: LinkRendererProps) {
     </a>
   );
   return (
-    <Tooltip delayDuration={400}>
-      <TooltipTrigger asChild onHoverIn={onHoverIn}>
-        <InlineLinkTrigger>{anchor}</InlineLinkTrigger>
-      </TooltipTrigger>
+    <HoverCard>
+      <HoverCardTrigger inline onHoverIn={onHoverIn}>
+        {anchor}
+      </HoverCardTrigger>
       {tooltip ? (
-        <TooltipContent side="top" align="start" maxWidth={520}>
-          <Text selectable={false} style={styles.tooltipPath}>
+        <HoverCardContent placement="top" alignment="start" style={styles.linkPreview}>
+          <Text selectable style={styles.tooltipPath}>
             {tooltip}
           </Text>
-        </TooltipContent>
+        </HoverCardContent>
       ) : null}
-    </Tooltip>
+    </HoverCard>
   );
 }
-// TooltipTrigger also supplies native Pressable handlers; forward only DOM events.
-// A View renders a div, which is invalid inside the library's prose paragraphs.
-const InlineLinkTrigger = forwardRef<HTMLSpanElement, ComponentProps<"span">>(
-  function InlineLinkTrigger({ children, onMouseEnter, onMouseLeave, onFocus, onBlur }, ref) {
-    return (
-      <span
-        ref={ref}
-        onMouseEnter={onMouseEnter}
-        onMouseLeave={onMouseLeave}
-        onFocus={onFocus}
-        onBlur={onBlur}
-      >
-        {children}
-      </span>
-    );
-  },
-);
 const styles = StyleSheet.create((theme) => ({
+  linkPreview: { maxWidth: 520, padding: 10 },
   tooltipPath: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,

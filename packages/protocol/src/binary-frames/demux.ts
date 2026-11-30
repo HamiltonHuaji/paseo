@@ -1,3 +1,5 @@
+import { decodeTunnelStreamFrame, type TunnelStreamFrame } from "./tunnel.js";
+import { decodeViewerHttpFrame, type ViewerHttpFrame } from "./viewer-http.js";
 import { decodeDiffFrame, DiffOpcode, type DiffFrame } from "./diff.js";
 import { HOST_ROUTE_OPCODE, decodeHostRouteFrame, type HostRouteFrame } from "./host-route.js";
 import {
@@ -17,9 +19,15 @@ export type BinaryFrame =
   | { kind: "host_route"; frame: HostRouteFrame }
   | { kind: "terminal"; frame: TerminalStreamFrame }
   | { kind: "file_transfer"; frame: FileTransferFrame }
-  | { kind: "plugin"; frame: PluginFrame };
+  | { kind: "plugin"; frame: PluginFrame }
+  | { kind: "tunnel"; frame: TunnelStreamFrame }
+  | { kind: "viewer_http"; frame: ViewerHttpFrame };
 
 export function decodeBinaryFrame(bytes: Uint8Array): BinaryFrame | null {
+  const viewer = decodeViewerHttpFrame(bytes);
+  if (viewer) return { kind: "viewer_http", frame: viewer };
+  const tunnel = decodeTunnelStreamFrame(bytes);
+  if (tunnel) return { kind: "tunnel", frame: tunnel };
   if (Object.values(DiffOpcode).some((opcode) => opcode === bytes[0])) {
     return { kind: "diff", frame: decodeDiffFrame(bytes) };
   }

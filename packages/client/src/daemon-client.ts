@@ -1,3 +1,13 @@
+import { type DaemonUpdateJob, type DaemonUpdateTransfer } from "@getpaseo/protocol/daemon-updates";
+import {
+  decodeTunnelStreamFrame,
+  decodeViewerHttpFrame,
+} from "@getpaseo/protocol/binary-frames/index";
+import type { TunnelTarget } from "@getpaseo/protocol/tunnels";
+import { DaemonTunnel } from "./daemon-tunnel.js";
+import { ViewerHttpStream } from "./viewer-http-stream.js";
+import { fetchTimelinePages } from "./timeline-pages.js";
+import type { ScheduleCadence } from "@getpaseo/protocol/schedule/types";
 import {
   DiffStreamRouter,
   DiffSubscriptionError,
@@ -237,6 +247,7 @@ const perfNow: () => number =
 const PROJECT_GITHUB_CLONE_TIMEOUT_MS = 5 * 60 * 1000;
 
 interface ImportAgentInputBase {
+  fork?: boolean;
   cwd?: string;
   workspaceId?: string;
   labels?: Record<string, string>;
@@ -375,6 +386,10 @@ export type ConnectionState =
   | { status: "disposed" };
 
 export type DaemonEvent =
+  | {
+      type: "work.project.changed";
+      payload: Extract<SessionOutboundMessage, { type: "work.project.changed" }>["payload"];
+    }
   | {
       type: "agent_update";
       agentId: string;
@@ -544,6 +559,9 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   /** Creates a background agent. A workspace this request creates inherits it. */
   background?: CreateAgentRequestMessage["background"];
   /** @deprecated Use createWorkspace({ source, agent, idempotencyKey }); rejected by createAgent. */
+  forkFrom?: CreateAgentRequestMessage["forkFrom"];
+  // COMPAT(createAgentWorktree): low-level old callers may still send the
+  // create-agent worktree field. Added in v0.2.0; remove after 2027-01-17.
   worktreeName?: string;
   requestId?: string;
   labels?: Record<string, string>;
@@ -905,6 +923,54 @@ export type FetchWorkspacesOptions = Omit<FetchWorkspacesRequest, "type" | "requ
 };
 export type FetchWorkspacesEntry = FetchWorkspacesPayload["entries"][number];
 export type FetchWorkspacesPageInfo = FetchWorkspacesPayload["pageInfo"];
+export type ExperimentListPayload = Extract<
+  SessionOutboundMessage,
+  { type: "experiment.list.response" }
+>["payload"];
+export type ExperimentGetPayload = Extract<
+  SessionOutboundMessage,
+  { type: "experiment.get.response" }
+>["payload"];
+export type ExperimentCreatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "experiment.create.response" }
+>["payload"];
+export type ExperimentUpdatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "experiment.update.response" }
+>["payload"];
+export type ExperimentAttemptCreatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "experiment.attempt.create.response" }
+>["payload"];
+export type ExperimentAttemptUpdatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "experiment.attempt.update.response" }
+>["payload"];
+export type ExperimentProgressRefreshPayload = Extract<
+  SessionOutboundMessage,
+  { type: "experiment.attempt.progress.refresh.response" }
+>["payload"];
+export type ExperimentBoardLayoutGetPayload = Extract<
+  SessionOutboundMessage,
+  { type: "experiment.board.layout.get.response" }
+>["payload"];
+export type ExperimentBoardLayoutUpdatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "experiment.board.layout.update.response" }
+>["payload"];
+export type ExperimentStorageResolvePayload = Extract<
+  SessionOutboundMessage,
+  { type: "experiment.storage.resolve.response" }
+>["payload"];
+export type ExperimentViewerConfigurePayload = Extract<
+  SessionOutboundMessage,
+  { type: "experiment.viewer.configure.response" }
+>["payload"];
+export type ExperimentViewerResolvePayload = Extract<
+  SessionOutboundMessage,
+  { type: "experiment.viewer.resolve.response" }
+>["payload"];
 export type WorkspaceLabelListPayload = Extract<
   SessionOutboundMessage,
   { type: "workspace.label.list.response" }
@@ -944,11 +1010,7 @@ export type ProjectListOptions = Omit<ProjectListRequest, "type" | "requestId"> 
 export interface CreateScheduleOptions {
   prompt: string;
   name?: string | null;
-  cadence: {
-    type: "cron";
-    expression: string;
-    timezone?: string;
-  };
+  cadence: ScheduleCadence;
   target:
     | {
         type: "self";
@@ -996,11 +1058,7 @@ export interface UpdateScheduleOptions {
   id: string;
   name?: string | null;
   prompt?: string;
-  cadence?: {
-    type: "cron";
-    expression: string;
-    timezone?: string;
-  };
+  cadence?: ScheduleCadence;
   newAgentConfig?: UpdateScheduleNewAgentConfig;
   maxRuns?: number | null;
   expiresAt?: string | null;
@@ -1350,6 +1408,7 @@ interface PendingSend {
   resolve: () => void;
   reject: (error: Error) => void;
   timeoutHandle: ReturnType<typeof setTimeout>;
+  signal?: AbortSignal;
 }
 
 interface PingProbe {
@@ -1434,6 +1493,8 @@ function buildFetchAgentsRequest(
 }
 
 export class DaemonClient {
+  private readonly tunnels = new Map<string, DaemonTunnel>();
+  private readonly viewerHttpStreams = new Map<string, ViewerHttpStream>();
   private readonly providerSnapshotUpdates = new ProviderSnapshotUpdates({
     active: (message) => this.owned.owns(message),
     fetch: (cwd) => this.requestProvidersSnapshot({ cwd }),
@@ -1609,6 +1670,100 @@ export class DaemonClient {
     });
 
     return this.connectPromise;
+  }
+
+  /** Resolve a daemon-served HTTP path when this client has a direct connection. */
+  resolveDirectHttpUrl(pathname: string): string | null {
+    if (this.logConnectionPath !== "direct") return null;
+    try {
+      const url = new URL(this.config.url);
+      if (url.protocol !== "ws:" && url.protocol !== "wss:") return null;
+      url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+      url.pathname = pathname.startsWith("/") ? pathname : `/${pathname}`;
+      url.search = "";
+      url.hash = "";
+      return url.toString();
+    } catch {
+      return null;
+    }
+  }
+
+  async openTunnel(target: TunnelTarget): Promise<DaemonTunnel> {
+    if (this.getLastServerInfoMessage()?.features?.tunnelStreamV3 !== true) {
+      throw new Error("Update the host to use TCP viewer forwarding");
+    }
+    const source = this.transport;
+    if (!source || this.connectionState.status !== "connected")
+      throw new Error("Tunnel source disconnected");
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"tunnel.open.response">({
+      message: { type: "tunnel.open.request", target },
+    });
+    if (this.transport !== source || this.connectionState.status !== "connected")
+      throw new Error("Tunnel source changed while opening");
+    const tunnel = new DaemonTunnel(
+      payload.tunnelId,
+      (frame) => {
+        if (this.transport !== source || this.connectionState.status !== "connected")
+          throw new Error("Tunnel source disconnected");
+        this.sendTransportFrame(frame);
+      },
+      () => this.tunnels.delete(payload.tunnelId),
+    );
+    this.tunnels.set(payload.tunnelId, tunnel);
+    return tunnel;
+  }
+
+  async fetchViewerHttp(input: {
+    method: "GET" | "HEAD";
+    path: string;
+    headers: Record<string, string>;
+    signal?: AbortSignal;
+  }): Promise<{ status: number; headers: Record<string, string>; stream: ViewerHttpStream }> {
+    if (this.getLastServerInfoMessage()?.features?.viewerHttpProxy !== true) {
+      throw new Error("Update the host to use the viewer HTTP proxy");
+    }
+    if (input.signal?.aborted) throw new Error("Viewer request cancelled");
+    const requestId = this.createRequestId();
+    // Install before sending: HEAD/304 can deliver End in the same transport turn as headers.
+    const stream = new ViewerHttpStream(
+      requestId,
+      (frame) => this.sendBinaryFrame(frame),
+      () => this.viewerHttpStreams.delete(requestId),
+    );
+    this.viewerHttpStreams.set(requestId, stream);
+    const onAbort = () => {
+      try {
+        stream.cancel();
+      } catch {
+        // A disconnected transport has already ended the upstream request.
+        stream.abort();
+      }
+    };
+    input.signal?.addEventListener("abort", onAbort, { once: true });
+    if (input.signal?.aborted) onAbort();
+    try {
+      const payload =
+        await this.sendNamespacedCorrelatedSessionRequest<"viewer.http.fetch.response">({
+          requestId,
+          // Relay transit does not define a resource deadline. Browser abort or
+          // transport closure cancels the waiter instead.
+          timeout: 0,
+          signal: input.signal,
+          message: {
+            type: "viewer.http.fetch.request",
+            method: input.method,
+            path: input.path,
+            headers: input.headers,
+          },
+        });
+      if (input.signal?.aborted) throw new Error("Viewer request cancelled");
+      return { status: payload.status, headers: payload.headers, stream };
+    } catch (error) {
+      onAbort();
+      throw error;
+    } finally {
+      input.signal?.removeEventListener("abort", onAbort);
+    }
   }
 
   private async attemptConnect(): Promise<void> {
@@ -1861,6 +2016,7 @@ export class DaemonClient {
     this.rejectPendingSendQueue(new Error("Daemon client closed"));
     this.rejectPingProbe(new Error("Daemon client closed"));
     this.rejectPongWaiters(new Error("Daemon client closed"));
+    this.abortTunnels();
     this.terminalStreams.clearSlots();
     this.lastServerInfoMessage = null;
     if (this.runtimeMetricsInterval) {
@@ -2282,11 +2438,14 @@ export class DaemonClient {
    * is queued and will be sent once connected (or rejected after timeout).
    * This prevents waiters from hanging forever when called during connection.
    */
-  private sendSessionMessageOrThrow(message: SessionInboundMessage): Promise<void> {
+  private sendSessionMessageOrThrow(
+    message: SessionInboundMessage,
+    signal?: AbortSignal,
+  ): Promise<void> {
     return this.sendWhenConnected(() => {
       const payload = SessionInboundMessageSchema.parse(message);
       return this.sendSessionPayload(payload);
-    });
+    }, signal);
   }
 
   /** Resolves once connected, waiting out a connection that is still being established. */
@@ -2294,7 +2453,8 @@ export class DaemonClient {
     return this.sendWhenConnected(() => undefined);
   }
 
-  private sendWhenConnected(send: () => void | Promise<void>): Promise<void> {
+  private sendWhenConnected(send: () => void | Promise<void>, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(new Error("Request cancelled"));
     const status = this.connectionState.status;
 
     // If connected, send immediately
@@ -2305,13 +2465,30 @@ export class DaemonClient {
     // If connecting, queue the message to be sent once connected
     if (status === "connecting") {
       return new Promise((resolve, reject) => {
+        let settled = false;
+        let pending: PendingSend;
+        const resolveQueued = () => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        const rejectQueued = (error: Error) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener("abort", onAbort);
+          reject(error);
+        };
+        const onAbort = () => {
+          clearTimeout(timeoutHandle);
+          const index = this.pendingSendQueue.indexOf(pending);
+          if (index >= 0) this.pendingSendQueue.splice(index, 1);
+          rejectQueued(new Error("Request cancelled"));
+        };
         const timeoutHandle = setTimeout(() => {
-          // Remove from queue
-          const idx = this.pendingSendQueue.findIndex((p) => p.resolve === resolve);
-          if (idx !== -1) {
-            this.pendingSendQueue.splice(idx, 1);
-          }
-          reject(
+          const index = this.pendingSendQueue.indexOf(pending);
+          if (index >= 0) this.pendingSendQueue.splice(index, 1);
+          rejectQueued(
             new DaemonConnectionError(
               "Timed out waiting for connection to send message",
               "DAEMON_REQUEST_TIMEOUT",
@@ -2319,7 +2496,10 @@ export class DaemonClient {
           );
         }, DEFAULT_SEND_QUEUE_TIMEOUT_MS);
 
-        this.pendingSendQueue.push({ send, resolve, reject, timeoutHandle });
+        pending = { send, resolve: resolveQueued, reject: rejectQueued, timeoutHandle, signal };
+        this.pendingSendQueue.push(pending);
+        signal?.addEventListener("abort", onAbort, { once: true });
+        if (signal?.aborted) onAbort();
       });
     }
 
@@ -2337,6 +2517,10 @@ export class DaemonClient {
     for (const pending of queue) {
       clearTimeout(pending.timeoutHandle);
       try {
+        if (pending.signal?.aborted) {
+          pending.reject(new Error("Request cancelled"));
+          continue;
+        }
         if (this.transport && this.connectionState.status === "connected") {
           void Promise.resolve(pending.send()).then(pending.resolve, pending.reject);
         } else {
@@ -2365,6 +2549,7 @@ export class DaemonClient {
     requestId: string;
     message: SessionInboundMessage;
     timeout?: number;
+    signal?: AbortSignal;
     select: (msg: SessionOutboundMessage) => T | null;
     options?: { skipQueue?: boolean };
     /** Sends the request in another form, such as a binary frame; defaults to `message`. */
@@ -2395,13 +2580,16 @@ export class DaemonClient {
       timeout,
       { ...params.options, requestId: params.requestId, requestType: params.message.type },
     );
+    const onAbort = () => cancel(new Error("Request cancelled"));
+    params.signal?.addEventListener("abort", onAbort, { once: true });
+    if (params.signal?.aborted) onAbort();
 
     // The response deadline still applies while the transport waits for drain.
     void promise.catch(() => undefined);
     try {
       const sent = params.transmit
         ? params.transmit()
-        : this.sendSessionMessageOrThrow(wire.message);
+        : this.sendSessionMessageOrThrow(wire.message, params.signal);
       const result = await Promise.race([promise, sent.then(() => promise)]);
       if (result.kind === "error") throw result.error;
       return result.value;
@@ -2410,6 +2598,7 @@ export class DaemonClient {
       cancel(err);
       throw err;
     } finally {
+      params.signal?.removeEventListener("abort", onAbort);
       await wire.finish();
     }
   }
@@ -2421,6 +2610,7 @@ export class DaemonClient {
     requestId: string;
     message: SessionInboundMessage;
     timeout?: number;
+    signal?: AbortSignal;
     responseType: TResponseType;
     options?: { skipQueue?: boolean };
     selectPayload?: (payload: CorrelatedResponsePayload<TResponseType>) => TResult | null;
@@ -2430,6 +2620,7 @@ export class DaemonClient {
       requestId: params.requestId,
       message: params.message,
       timeout: params.timeout,
+      signal: params.signal,
       options: params.options,
       ...(params.transmit ? { transmit: params.transmit } : {}),
       select: (msg) => {
@@ -2457,6 +2648,7 @@ export class DaemonClient {
     message: { type: SessionInboundMessage["type"] } & Record<string, unknown>;
     responseType: TResponseType;
     timeout?: number;
+    signal?: AbortSignal;
     selectPayload?: (payload: CorrelatedResponsePayload<TResponseType>) => TResult | null;
   }): Promise<TResult> {
     const resolvedRequestId = this.createRequestId(params.requestId);
@@ -2469,6 +2661,7 @@ export class DaemonClient {
       message,
       responseType: params.responseType,
       timeout: params.timeout,
+      signal: params.signal,
       options: { skipQueue: true },
       ...(params.selectPayload ? { selectPayload: params.selectPayload } : {}),
     });
@@ -2484,6 +2677,7 @@ export class DaemonClient {
       unknown
     >;
     timeout?: number;
+    signal?: AbortSignal;
     selectPayload?: (payload: CorrelatedResponsePayload<TResponseType>) => TResult | null;
   }): Promise<TResult> {
     const responseType = params.message.type.replace(/\.request$/, ".response") as TResponseType;
@@ -2898,6 +3092,111 @@ export class DaemonClient {
     );
   }
 
+  registerSkillRepositoryExecutor(
+    repositories: Array<{
+      repositoryId: string;
+      remoteUrl: string;
+      branch: string;
+      read: boolean;
+      publish: boolean;
+    }>,
+    options?: { signal?: AbortSignal },
+  ): OwnedSubscription<CorrelatedResponsePayload<"skills.repository.executor.register.response">> {
+    return this.observe(
+      "skills.repository.executor.register.response",
+      { type: "skills.repository.executor.register.request", repositories },
+      options,
+    );
+  }
+
+  async refreshSkillRepositoryExecutor(): Promise<void> {
+    await this.sendCorrelatedSessionRequest({
+      message: { type: "skills.repository.executor.refresh.request" },
+      responseType: "skills.repository.executor.refresh.response",
+    });
+  }
+
+  async getSkillRepositoryState(): Promise<
+    CorrelatedResponsePayload<"skills.repository.get_state.response">
+  > {
+    return this.sendCorrelatedSessionRequest({
+      message: { type: "skills.repository.get_state.request" },
+      responseType: "skills.repository.get_state.response",
+    });
+  }
+
+  async configureSkillRepository(
+    input: Omit<
+      Extract<SessionInboundMessage, { type: "skills.repository.configure.request" }>,
+      "type" | "requestId"
+    >,
+  ): Promise<void> {
+    const result = await this.sendCorrelatedSessionRequest({
+      message: { type: "skills.repository.configure.request", ...input },
+      responseType: "skills.repository.configure.response",
+    });
+    if (result.error) throw new Error(result.error);
+  }
+
+  async syncSkillRepository(
+    repositoryId: string,
+    expected: Extract<
+      SessionInboundMessage,
+      { type: "skills.repository.sync.request" }
+    >["expected"],
+  ): Promise<CorrelatedResponsePayload<"skills.repository.sync.response">> {
+    return this.sendCorrelatedSessionRequest({
+      message: { type: "skills.repository.sync.request", repositoryId, expected },
+      responseType: "skills.repository.sync.response",
+      timeout: 150_000,
+    });
+  }
+
+  async listSkillRepositories(
+    requestId?: string,
+  ): Promise<CorrelatedResponsePayload<"skills.repository.list.response">> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "skills.repository.list.request" },
+      responseType: "skills.repository.list.response",
+    });
+  }
+
+  async upsertSkillRepository(
+    subscription: Extract<
+      SessionInboundMessage,
+      { type: "skills.repository.upsert.request" }
+    >["subscription"],
+    requestId?: string,
+  ): Promise<CorrelatedResponsePayload<"skills.repository.upsert.response">> {
+    const result = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "skills.repository.upsert.request", subscription },
+      responseType: "skills.repository.upsert.response",
+    });
+    if (result.error) throw new Error(result.error);
+    return result;
+  }
+
+  async removeSkillRepository(
+    repositoryId: string,
+    requestId?: string,
+  ): Promise<CorrelatedResponsePayload<"skills.repository.remove.response">> {
+    const result = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "skills.repository.remove.request", repositoryId },
+      responseType: "skills.repository.remove.response",
+    });
+    if (result.error) throw new Error(result.error);
+    return result;
+  }
+
+  sendSkillRepositoryExecutorJobResponse(
+    response: Extract<SessionInboundMessage, { type: "skills.repository.executor.job.response" }>,
+  ): void {
+    this.sendSessionMessageStrict(response);
+  }
+
   observeEvents(
     events: SessionEventSubscription[],
     options?: { signal?: AbortSignal; notifications?: boolean },
@@ -3007,6 +3306,7 @@ export class DaemonClient {
     const message = SessionInboundMessageSchema.parse({
       type: "fetch_recent_provider_sessions_request",
       requestId: resolvedRequestId,
+      ...(options?.cursor !== undefined ? { cursor: options.cursor } : {}),
       ...(options?.cwd ? { cwd: options.cwd } : {}),
       ...(options?.providers ? { providers: options.providers } : {}),
       ...(options?.since ? { since: options.since } : {}),
@@ -3278,6 +3578,377 @@ export class DaemonClient {
       requestId,
       message,
       timeout: PROJECT_GITHUB_CLONE_TIMEOUT_MS,
+    });
+  }
+
+  listWorkCards(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.card.list.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<Extract<SessionOutboundMessage, { type: "work.card.list.response" }>["payload"]> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.card.list.request", ...input },
+    });
+  }
+
+  getWorkCard(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.card.get.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<Extract<SessionOutboundMessage, { type: "work.card.get.response" }>["payload"]> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.card.get.request", ...input },
+    });
+  }
+
+  createWorkCard(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.card.create.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<Extract<SessionOutboundMessage, { type: "work.card.create.response" }>["payload"]> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.card.create.request", ...input },
+    });
+  }
+
+  updateWorkCard(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.card.update.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<Extract<SessionOutboundMessage, { type: "work.card.update.response" }>["payload"]> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.card.update.request", ...input },
+    });
+  }
+
+  listWorkItems(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.item.list.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<Extract<SessionOutboundMessage, { type: "work.item.list.response" }>["payload"]> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.item.list.request", ...input },
+    });
+  }
+
+  getWorkItem(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.item.get.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<Extract<SessionOutboundMessage, { type: "work.item.get.response" }>["payload"]> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.item.get.request", ...input },
+    });
+  }
+
+  createWorkItem(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.item.create.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<Extract<SessionOutboundMessage, { type: "work.item.create.response" }>["payload"]> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.item.create.request", ...input },
+    });
+  }
+
+  updateWorkItem(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.item.update.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<Extract<SessionOutboundMessage, { type: "work.item.update.response" }>["payload"]> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.item.update.request", ...input },
+    });
+  }
+
+  getWorkBoard(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.board.get.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<Extract<SessionOutboundMessage, { type: "work.board.get.response" }>["payload"]> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.board.get.request", ...input },
+    });
+  }
+
+  updateWorkBoard(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.board.update.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<Extract<SessionOutboundMessage, { type: "work.board.update.response" }>["payload"]> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.board.update.request", ...input },
+    });
+  }
+
+  getWorkStorage(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.storage.get.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<Extract<SessionOutboundMessage, { type: "work.storage.get.response" }>["payload"]> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.storage.get.request", ...input },
+    });
+  }
+
+  resolveWorkViewers(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.viewers.resolve.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "work.viewers.resolve.response" }>["payload"]
+  > {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.viewers.resolve.request", ...input },
+    });
+  }
+
+  refreshWorkProgress(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.progress.refresh.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "work.progress.refresh.response" }>["payload"]
+  > {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.progress.refresh.request", ...input },
+    });
+  }
+
+  subscribeWorkProject(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.project.subscribe.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "work.project.subscribe.response" }>["payload"]
+  > {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.project.subscribe.request", ...input },
+    });
+  }
+
+  unsubscribeWorkProject(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "work.project.unsubscribe.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "work.project.unsubscribe.response" }>["payload"]
+  > {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "work.project.unsubscribe.request", ...input },
+    });
+  }
+
+  listExperiments(options: {
+    projectId: string;
+    goal?: string;
+    includeClosed?: boolean;
+    includeArchived?: boolean;
+    requestId?: string;
+  }): Promise<ExperimentListPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "experiment.list.request",
+        projectId: options.projectId,
+        ...(options.goal !== undefined ? { goal: options.goal } : {}),
+        ...(options.includeClosed !== undefined ? { includeClosed: options.includeClosed } : {}),
+        ...(options.includeArchived !== undefined
+          ? { includeArchived: options.includeArchived }
+          : {}),
+      },
+    });
+  }
+
+  getExperiment(options: {
+    projectId: string;
+    experiment: string;
+    requestId?: string;
+  }): Promise<ExperimentGetPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "experiment.get.request",
+        projectId: options.projectId,
+        experiment: options.experiment,
+      },
+    });
+  }
+
+  createExperiment(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "experiment.create.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<ExperimentCreatePayload> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "experiment.create.request", ...input },
+    });
+  }
+
+  updateExperiment(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "experiment.update.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<ExperimentUpdatePayload> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "experiment.update.request", ...input },
+    });
+  }
+
+  createExperimentAttempt(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "experiment.attempt.create.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<ExperimentAttemptCreatePayload> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "experiment.attempt.create.request", ...input },
+    });
+  }
+
+  updateExperimentAttempt(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "experiment.attempt.update.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<ExperimentAttemptUpdatePayload> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "experiment.attempt.update.request", ...input },
+    });
+  }
+
+  refreshExperimentProgress(options: {
+    projectId: string;
+    attempt: string;
+    requestId?: string;
+  }): Promise<ExperimentProgressRefreshPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "experiment.attempt.progress.refresh.request",
+        projectId: options.projectId,
+        attempt: options.attempt,
+      },
+    });
+  }
+
+  getExperimentBoardLayout(options: {
+    projectId: string;
+    requestId?: string;
+  }): Promise<ExperimentBoardLayoutGetPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "experiment.board.layout.get.request",
+        projectId: options.projectId,
+      },
+    });
+  }
+
+  updateExperimentBoardLayout(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "experiment.board.layout.update.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<ExperimentBoardLayoutUpdatePayload> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "experiment.board.layout.update.request", ...input },
+    });
+  }
+
+  resolveExperimentStorage(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "experiment.storage.resolve.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<ExperimentStorageResolvePayload> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "experiment.storage.resolve.request", ...input },
+    });
+  }
+
+  configureExperimentViewer(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "experiment.viewer.configure.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<ExperimentViewerConfigurePayload> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "experiment.viewer.configure.request", ...input },
+    });
+  }
+
+  resolveExperimentViewers(
+    options: Omit<
+      Extract<SessionInboundMessage, { type: "experiment.viewer.resolve.request" }>,
+      "type" | "requestId"
+    > & { requestId?: string },
+  ): Promise<ExperimentViewerResolvePayload> {
+    const { requestId, ...input } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "experiment.viewer.resolve.request", ...input },
     });
   }
 
@@ -3588,6 +4259,7 @@ export class DaemonClient {
       ...(options.worktree ? { worktree: options.worktree } : {}),
       ...(options.autoArchive !== undefined ? { autoArchive: options.autoArchive } : {}),
       ...(options.background !== undefined ? { background: options.background } : {}),
+      ...(options.forkFrom ? { forkFrom: options.forkFrom } : {}),
       ...(options.worktreeName ? { worktreeName: options.worktreeName } : {}),
       ...(options.labels && Object.keys(options.labels).length > 0
         ? { labels: options.labels }
@@ -3939,6 +4611,7 @@ export class DaemonClient {
     const message = SessionInboundMessageSchema.parse({
       type: "import_agent_request",
       requestId,
+      ...(input.fork ? { fork: true } : {}),
       ...("providerId" in input
         ? { providerId: input.providerId, providerHandleId: input.providerHandleId }
         : { provider: input.provider, sessionId: input.sessionId }),
@@ -4004,9 +4677,14 @@ export class DaemonClient {
     agentId: string,
     options: FetchAgentTimelineOptions = {},
   ): Promise<FetchAgentTimelinePayload> {
-    // COMPAT(wholeTurnTimeline): added after v0.13.2 (#8010); remove after 2027-04-27 once the daemon floor supports whole-turn pages.
-    // Reading history predates this capability and must keep working on older hosts.
-    const supportsWholeTurns = this.lastServerInfoMessage?.features?.wholeTurnTimeline === true;
+    return fetchTimelinePages((page) => this.fetchAgentTimelinePage(agentId, page), options);
+  }
+
+  private async fetchAgentTimelinePage(
+    agentId: string,
+    options: FetchAgentTimelineOptions,
+  ): Promise<FetchAgentTimelinePayload> {
+    const supportsWholeTurns = true;
     const resolvedRequestId = this.createRequestId(options.requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "fetch_agent_timeline_request",
@@ -4687,16 +5365,68 @@ export class DaemonClient {
     });
   }
 
-  async updateDaemon(requestId?: string): Promise<DaemonUpdateResponse["payload"]> {
+  async getDaemonUpdateStatus(): Promise<DaemonUpdateJob | null> {
+    const requestId = this.createRequestId();
+    return this.sendRequest({
+      requestId,
+      message: { type: "daemon.update.status.request", requestId },
+      timeout: 30_000,
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "daemon.update.status.response" && msg.payload.requestId === requestId
+          ? { job: msg.payload.job }
+          : null,
+    }).then((result) => result.job);
+  }
+
+  async cancelDaemonUpdate(jobId: string): Promise<DaemonUpdateJob | null> {
+    const requestId = this.createRequestId();
+    return this.sendRequest({
+      requestId,
+      message: { type: "daemon.update.cancel.request", requestId, jobId },
+      timeout: 30_000,
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "daemon.update.cancel.response" && msg.payload.requestId === requestId
+          ? { job: msg.payload.job }
+          : null,
+    }).then((result) => result.job);
+  }
+
+  async transferDaemonUpdate(transfer: DaemonUpdateTransfer): Promise<DaemonUpdateJob> {
+    const requestId = this.createRequestId();
+    const message = SessionInboundMessageSchema.parse({
+      type: "daemon.update.transfer.request",
+      requestId,
+      transfer,
+    });
+    return this.sendRequest({
+      requestId,
+      message,
+      timeout: 60_000,
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "daemon.update.transfer.response" && msg.payload.requestId === requestId
+          ? msg.payload.job
+          : null,
+    });
+  }
+
+  async updateDaemon(
+    requestId?: string,
+    uploadId?: string,
+  ): Promise<DaemonUpdateResponse["payload"]> {
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "daemon.update.request",
       requestId: resolvedRequestId,
+      ...(uploadId ? { uploadId } : {}),
     });
     return this.sendRequest({
       requestId: resolvedRequestId,
       message,
-      timeout: 300_000, // 5 minutes — npm update can be slow on remote machines
+      // Installation reports progress; slow network storage is not an update failure.
+      timeout: 0,
       options: { skipQueue: true },
       select: (msg) => {
         const parsed = DaemonUpdateResponseSchema.safeParse(msg);
@@ -7745,7 +8475,27 @@ export class DaemonClient {
     }
   }
 
+  async configureExperimentViewerHost(listen: string, requestId?: string) {
+    if (this.lastServerInfoMessage?.features?.experimentViewerListenControl !== true) {
+      throw new Error("Update the host to configure the experiment viewer listener.");
+    }
+    return this.sendNamespacedCorrelatedSessionRequest<"experiment.viewer.host.configure.response">(
+      {
+        requestId,
+        message: { type: "experiment.viewer.host.configure.request", listen },
+      },
+    );
+  }
+
   private tryHandleBinaryFrame(rawBytes: Uint8Array): boolean {
+    const viewerFrame = decodeViewerHttpFrame(rawBytes);
+    if (viewerFrame) {
+      this.consecutiveLivenessFailures = 0;
+      this.viewerHttpStreams.get(viewerFrame.requestId)?.handleFrame(viewerFrame);
+      this.runtimeMetrics?.recordBinaryFrame("other", rawBytes.byteLength, 0);
+      return true;
+    }
+
     const hostFrame = decodeHostRouteFrame(rawBytes);
     if (rawBytes[0] === HOST_ROUTE_OPCODE && !hostFrame) {
       this.disposeTransport(1008, "Invalid host routing frame");
@@ -7778,6 +8528,14 @@ export class DaemonClient {
       return true;
     }
 
+    const tunnelFrame = decodeTunnelStreamFrame(rawBytes);
+    if (tunnelFrame) {
+      this.consecutiveLivenessFailures = 0;
+      this.tunnels.get(tunnelFrame.tunnelId)?.handleFrame(tunnelFrame);
+      this.runtimeMetrics?.recordBinaryFrame("other", rawBytes.byteLength, 0);
+      return true;
+    }
+
     const frame = decodeTerminalStreamFrame(rawBytes);
     if (!frame) {
       return false;
@@ -7791,20 +8549,25 @@ export class DaemonClient {
     this.consecutiveLivenessFailures = 0;
     const binaryStartMs = perfNow();
     this.terminalStreams.handleFrame(frame);
-    let frameKind: "output" | "snapshot" | "other" = "other";
-    if (frame.opcode === TerminalStreamOpcode.Output) {
-      frameKind = "output";
-    } else if (frame.opcode === TerminalStreamOpcode.Snapshot) {
-      frameKind = "snapshot";
-    } else if (frame.opcode === TerminalStreamOpcode.Restore) {
-      frameKind = "output";
-    }
+    const frameKind = this.terminalMetricFrameKind(frame.opcode);
     this.runtimeMetrics?.recordBinaryFrame(
       frameKind,
       rawBytes.byteLength,
       perfNow() - binaryStartMs,
     );
     return true;
+  }
+
+  private terminalMetricFrameKind(opcode: TerminalStreamOpcode): "output" | "snapshot" | "other" {
+    let frameKind: "output" | "snapshot" | "other" = "other";
+    if (opcode === TerminalStreamOpcode.Output) {
+      frameKind = "output";
+    } else if (opcode === TerminalStreamOpcode.Snapshot) {
+      frameKind = "snapshot";
+    } else if (opcode === TerminalStreamOpcode.Restore) {
+      frameKind = "output";
+    }
+    return frameKind;
   }
 
   private handleFileTransferFrame(frame: FileTransferFrame): void {
@@ -7942,6 +8705,14 @@ export class DaemonClient {
     }
   }
 
+  private abortTunnels(): void {
+    const tunnels = [...this.tunnels.values()];
+    this.tunnels.clear();
+    for (const tunnel of tunnels) tunnel.abort();
+    const viewerStreams = [...this.viewerHttpStreams.values()];
+    this.viewerHttpStreams.clear();
+    for (const stream of viewerStreams) stream.abort();
+  }
   private scheduleReconnect(input?: {
     failure?: Error;
     reason?: string;
@@ -7980,6 +8751,7 @@ export class DaemonClient {
     this.rejectPendingSendQueue(connectionError);
     this.rejectPingProbe(connectionError);
     this.rejectPongWaiters(connectionError);
+    this.abortTunnels();
     this.terminalStreams.clearSlots();
     this.lastServerInfoMessage = null;
 
@@ -8240,6 +9012,8 @@ export class DaemonClient {
 
   private toEvent(msg: SessionOutboundMessage): DaemonEvent | null {
     switch (msg.type) {
+      case "work.project.changed":
+        return { type: "work.project.changed", payload: msg.payload };
       case "agent_update":
         return {
           type: "agent_update",

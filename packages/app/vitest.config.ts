@@ -20,19 +20,31 @@ const resolvePackageEntry = (packageName: string) => {
 export default defineConfig({
   plugins: [
     {
-      name: "markdown-wasm-commonjs-export",
-      transform(source, id) {
-        // The ESM package contains a CommonJS WASM factory. Metro handles the
-        // interop; Vite needs an ESM export instead of the CommonJS trailer.
-        // Vite can request the file with a version query (`md4c.js?v=<hash>`), so match the
-        // path without it.
-        if (!id.split("?")[0].endsWith("/lib/module/web/wasm/md4c.js")) return;
-        const trailer = source.lastIndexOf("\nif (typeof exports === 'object'");
-        if (trailer < 0) throw new Error("Markdown WASM CommonJS trailer was not found");
-        return {
-          code: `${source.slice(0, trailer)}\nexport default createMd4cModule;`,
-          map: null,
-        };
+      name: "bundle-markdown-runtime",
+      enforce: "pre",
+      // The web engine ships a CommonJS WASM factory and lazily requires KaTeX.
+      // Bundle both real runtimes at those boundaries for Vite's ESM browser runner.
+      async transform(source, id) {
+        const filename = id.split("?")[0];
+        const wasm = filename.endsWith("/web/wasm/md4c.js");
+        if (!wasm && !filename.endsWith("/react-native-enriched-markdown/lib/module/web/katex.js"))
+          return;
+        const result = await build({
+          ...(wasm
+            ? {
+                stdin: {
+                  contents: source,
+                  sourcefile: "md4c.cjs",
+                  resolveDir: path.dirname(filename),
+                },
+              }
+            : { entryPoints: [filename] }),
+          bundle: true,
+          format: "esm",
+          platform: "browser",
+          write: false,
+        });
+        return { code: result.outputFiles[0].text, map: null };
       },
     },
     {
@@ -167,6 +179,10 @@ export default defineConfig({
           "react-native-worklets",
           "react-native-gesture-handler",
           "react-native-keyboard-controller",
+          "react-native-screens",
+          "expo-router",
+          "expo-modules-core",
+          "react-native-enriched-markdown",
         ],
       },
     },
@@ -216,6 +232,11 @@ export default defineConfig({
       "react-native-reanimated",
       "react-native-gesture-handler",
       "react-native-keyboard-controller",
+      "react-native-screens",
+      "expo-router",
+      "expo-modules-core",
+      "react-native-enriched-markdown",
+      "expo-clipboard",
     ],
   },
   // babel-preset-expo compiles JSX with the automatic runtime, so app modules don't import React.

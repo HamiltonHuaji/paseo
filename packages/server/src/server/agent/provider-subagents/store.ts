@@ -18,6 +18,7 @@ export interface ProviderSubagentDescriptor {
   title: string | null;
   description: string | null;
   status: ProviderSubagentStatus;
+  executionStatus?: "unknown" | null;
   createdAt: string;
   updatedAt: string;
   toolCallId: string | null;
@@ -36,6 +37,7 @@ export type ProviderSubagentInputEvent =
        * child is still running, and must not revert a finished one.
        */
       status?: ProviderSubagentStatus;
+      executionStatus?: "unknown" | null;
       toolCallId?: string | null;
       cwd?: string | null;
       subtitle?: string | null;
@@ -78,6 +80,19 @@ function stickyField<T>(next: T | undefined, previous: T | null | undefined): T 
 export class ProviderSubagentStore {
   private readonly descriptors = new Map<string, ProviderSubagentDescriptor>();
   private readonly timelines = new InMemoryAgentTimelineStore();
+  private readonly historyLoadedParents = new Map<string, { internal: boolean }>();
+
+  hasLoadedHistory(parentAgentId: string): boolean {
+    return this.historyLoadedParents.has(parentAgentId);
+  }
+
+  hasLoadedPublicHistory(parentAgentId: string): boolean {
+    return this.historyLoadedParents.get(parentAgentId)?.internal === false;
+  }
+
+  markHistoryLoaded(parentAgentId: string, internal: boolean): void {
+    this.historyLoadedParents.set(parentAgentId, { internal });
+  }
 
   apply(
     parentAgentId: string,
@@ -120,6 +135,10 @@ export class ProviderSubagentStore {
       title: stickyField(event.title, previous?.title),
       description: stickyField(event.description, previous?.description),
       status: event.status ?? previous?.status ?? "running",
+      executionStatus:
+        event.executionStatus === undefined && event.status !== undefined
+          ? null
+          : stickyField(event.executionStatus, previous?.executionStatus),
       createdAt: previous?.createdAt ?? timestamp,
       updatedAt: timestamp,
       toolCallId: stickyField(event.toolCallId, previous?.toolCallId),
@@ -154,6 +173,7 @@ export class ProviderSubagentStore {
   }
 
   deleteParent(parentAgentId: string): ProviderSubagentStoreEvent[] {
+    this.historyLoadedParents.delete(parentAgentId);
     const events: ProviderSubagentStoreEvent[] = [];
     for (const subagent of this.list(parentAgentId)) {
       const key = storeKey(parentAgentId, subagent.id);

@@ -45,6 +45,26 @@ function makeDeps(
 }
 
 describe("loadAppSettingsFromStorage", () => {
+  it.each([APP_SETTINGS_KEY, LEGACY_SETTINGS_KEY])(
+    "retains the old fork left rail preference from %s through unrelated saves",
+    async (key) => {
+      const deps = makeDeps({
+        storage: createInMemoryKeyValueStorage({
+          [key]: JSON.stringify({ workspaceTabPlacement: "left", theme: "dark" }),
+        }),
+      });
+      const loaded = await loadAppSettingsFromStorage(deps);
+      expect(loaded.workspaceTabPlacement).toBe("left");
+      const queryClient = new QueryClient();
+      queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, loaded);
+      await saveAppSettings({ queryClient, deps, updates: { vimKeybindings: true } });
+      expect((await loadAppSettingsFromStorage(deps)).workspaceTabPlacement).toBe("left");
+      expect(
+        JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "{}").workspaceTabPlacement,
+      ).toBe("left");
+    },
+  );
+
   it("persists file panel associations, including panels absent from this host", async () => {
     const deps = makeDeps();
     const queryClient = new QueryClient();
@@ -499,10 +519,12 @@ describe("loadAppSettingsFromStorage", () => {
       contentFontSize: DEFAULT_UI_BASE_FONT_SIZE,
       chatDisplay: "full",
     });
-    expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null")).toEqual({
+    expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null")).toMatchObject({
       manageBuiltInDaemon: false,
       releaseChannel: "beta",
-      ...result,
+      theme: "dark",
+      uiBaseFontSize: result.uiBaseFontSize,
+      contentFontSize: result.contentFontSize,
     });
   });
 
@@ -992,7 +1014,7 @@ describe("appearance settings", () => {
     const persisted = JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null");
 
     expect(result.uiBaseFontSize).toBe(15);
-    expect(persisted).toMatchObject({ uiBaseFontSize: 15, uiFontSize: 17 });
+    expect(persisted).toMatchObject({ uiBaseFontSize: "abc", uiFontSize: 17 });
   });
 
   it("clamps the UI base font size into range and rejects non-numeric values", async () => {

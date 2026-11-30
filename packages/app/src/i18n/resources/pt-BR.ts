@@ -1,3 +1,5 @@
+import { sessionCanvas } from "./session-canvas";
+import { heartbeatSettings } from "./heartbeat-settings";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -7,6 +9,17 @@ export const ptBR: TranslationResources = {
     empty: "Nenhum resultado",
     failed: "Falha na pesquisa: {{message}}",
   },
+  boardCanvas: {
+    zoomOut: "Diminuir zoom",
+    zoomIn: "Aumentar zoom",
+    zoomLevel: "Zoom: {{value}}",
+    zoomHint: "Role para mover · Ctrl+rolagem para zoom",
+    actualSize: "Tamanho real (100%)",
+    fitAll: "Ajustar tudo",
+    fitSelection: "Ajustar seleção",
+  },
+  sessionCanvas: sessionCanvas["pt-BR"],
+  heartbeats: heartbeatSettings["pt-BR"],
   paneFind: {
     connectionFailure:
       "Não foi possível pesquisar nesta conversa. Verifique a conexão com o host e tente novamente.",
@@ -358,9 +371,15 @@ export const ptBR: TranslationResources = {
       copyMessage: "Copiar mensagem",
       forkMenu: "Bifurcar mensagem",
       turnStats: "Estatísticas do turno",
+      forkImplementationNative: "Bifurcação nativa da conversa",
+      forkImplementationCopiedContext: "Copia o histórico do chat",
       forkInNewTab: "Bifurcar em uma nova aba",
       forkInNewWorkspace: "Bifurcar em um novo workspace",
       forkUnavailable: "Atualize o host para usar isto.",
+      forkNativeUnavailable:
+        "Atualize o cliente e o host do Paseo para bifurcar conversas do Codex.",
+      forkWaitForTurn: "Aguarde o turno atual terminar antes de bifurcar.",
+      forkSameHost: "Uma bifurcação nativa do Codex deve permanecer no host de origem.",
       forkMissingWorkspace: "Este agente não está em um workspace.",
       forkFailed: "Falha ao bifurcar o chat",
       openFile: "Abrir arquivo",
@@ -461,6 +480,8 @@ export const ptBR: TranslationResources = {
       all: "Tudo",
     },
     status: {
+      importCopy: en.importSession.status.importCopy,
+      retryImport: en.importSession.status.retryImport,
       connectHost: "Conecte-se a um host para importar sessões",
       updateHost: "Atualize o host para importar sessões.",
       noProviders: "Nenhum provedor importável está ativado.",
@@ -577,6 +598,7 @@ export const ptBR: TranslationResources = {
       },
       errors: {
         failedToListDirectory: "Falha ao listar diretório",
+        outsideWorkspace: "Este arquivo está fora da árvore de arquivos do espaço de trabalho.",
         createFailed: "Falha ao criar entrada",
         renameFailed: "Falha ao renomear entrada",
         duplicateFailed: "Falha ao duplicar entrada",
@@ -716,7 +738,10 @@ export const ptBR: TranslationResources = {
         copyAgentId: "Copiar ID do agente",
         copyTerminalId: "Copiar ID do terminal",
         copyFilePath: "Copiar caminho do arquivo",
+        revealInExplorer: "Mostrar no explorador de arquivos",
         rename: "Renomear",
+        moveToStart: "Mover para o topo",
+        moveToEnd: "Mover para o final",
         closeAbove: "Fechar abas acima",
         closeBelow: "Fechar abas abaixo",
         closeLeft: "Fechar à esquerda",
@@ -1626,6 +1651,7 @@ export const ptBR: TranslationResources = {
         idle: "O status de atualização ainda não foi verificado.",
       },
       installError: "Não foi possível instalar a atualização do app desktop.",
+      official: { switchFailed: "Unable to switch to the official Paseo build." },
       callout: {
         downloadingTitle: "Baixando atualização",
         installingTitle: "Instalando atualização",
@@ -2181,6 +2207,7 @@ export const ptBR: TranslationResources = {
       parentAgent: "Agente pai",
       openParent: "Abrir pai",
     },
+    executionUnknown: "Estado de execução desconhecido",
     title: "Subagentes",
     pillLabelOne: "1 subagente",
     pillLabelMany: "{{count}} subagentes",
@@ -2435,6 +2462,7 @@ export const ptBR: TranslationResources = {
     },
   },
   settings: {
+    skillRepos: en.settings.skillRepos,
     title: "Configurações",
     loading: "Carregando configurações...",
     groups: {
@@ -2471,6 +2499,7 @@ export const ptBR: TranslationResources = {
       permissions: "Permissões",
       diagnostics: "Diagnósticos",
       about: "Sobre",
+      skillRepositories: en.settings.sections.skillRepositories,
     },
     clientHosts: {
       title: "Hosts salvos",
@@ -2675,21 +2704,8 @@ export const ptBR: TranslationResources = {
       },
       defaultSend: {
         label: "Envio padrão",
-        descriptions: {
-          interrupt:
-            "Quando o agente está em execução, Enter interrompe. Command/Ctrl+Enter enfileira.",
-          steer:
-            "Quando o agente está em execução, Enter orienta o turno ativo. Command/Ctrl+Enter enfileira.",
-          queue: "Quando o agente está em execução, Enter enfileira. Command/Ctrl+Enter envia.",
-        },
-        commandEnterDescriptions: {
-          interrupt:
-            "Quando o agente está em execução, {{modifier}}+Enter interrompe. Enter insere uma nova linha.",
-          steer:
-            "Quando o agente está em execução, {{modifier}}+Enter orienta o turno ativo. Enter insere uma nova linha.",
-          queue:
-            "Quando o agente está em execução, {{modifier}}+Enter enfileira. Enter insere uma nova linha.",
-        },
+        descriptions: en.settings.general.defaultSend.descriptions,
+        commandEnterDescriptions: en.settings.general.defaultSend.commandEnterDescriptions,
         options: {
           interrupt: "Interromper",
           steer: "Orientar",
@@ -2798,6 +2814,14 @@ export const ptBR: TranslationResources = {
       },
       updates: {
         label: "Atualizações do app",
+        forkLabel: "Fork updates",
+        android: {
+          available: "Signed APK {{version}} is available.",
+          latest: "This device is up to date at {{version}}.",
+          unavailable: "Fork APK release status is unavailable.",
+          checkFailed: "Unable to check the fork APK release.",
+          download: "Download APK",
+        },
         readyToInstall: "Pronta para instalar: {{version}}",
         downloadTitle: "Baixar atualização desktop",
         downloadMessage: "Isso baixa e instala a atualização do Paseo neste computador",
@@ -2815,6 +2839,22 @@ export const ptBR: TranslationResources = {
         checking: "Verificando...",
         alertTitle: "Erro",
         alertMessage: "Não foi possível abrir o diálogo de confirmação da atualização.",
+        official: {
+          label: "Official Paseo",
+          checking: "Checking official releases...",
+          newerAvailable:
+            "This fork is based on {{baseVersion}}; official {{latestVersion}} is available.",
+          latest: "This fork is based on the latest official release, {{version}}.",
+          unavailable: "Official release status is unavailable.",
+          check: "Check official",
+          viewRelease: "View release",
+          switchTo: "Switch to {{version}}",
+          switching: "Switching...",
+          switchTitle: "Switch to official Paseo?",
+          switchMessage:
+            "This will stop running agents and terminal sessions, then replace this fork with the official build. Returning to the fork requires manually installing it from HamiltonHuaji/paseo Releases.",
+          switchConfirm: "Switch to official",
+        },
       },
     },
     appearance: {
@@ -2831,6 +2871,11 @@ export const ptBR: TranslationResources = {
           pureBlack: "Preto puro",
           auto: "Sistema",
         },
+      },
+      workspaceTabs: {
+        title: "Abas do espaço de trabalho",
+        description: "À esquerda em painéis largos; no topo em painéis estreitos",
+        options: { top: "Superior", left: "Esquerda" },
       },
       detailLevel: {
         title: "Nível de detalhe",
@@ -3298,6 +3343,18 @@ export const ptBR: TranslationResources = {
           confirmMessage:
             "Isso vai atualizar o daemon para a versão mais recente e reiniciá-lo. Agentes em execução serão interrompidos brevemente.",
           updating: "Atualizando...",
+          clientDownloadHint:
+            "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
+          managedHint:
+            "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          phaseUploading: "Sending package",
+          phaseVerifying: "Checking package",
+          clientDownloading: "Downloading on this computer",
+          cancelling: "Stopping update process…",
+          cancelled: "Update cancelled. You can retry.",
+          downloadOnHost: "Download on host",
+          downloadOnClient: "Download on this computer",
+          resumeUpload: "Resume upload",
           phaseStarting: "Preparando atualização...",
           phaseDownloading: "Baixando pacotes...",
           phaseInstalling: "Instalando...",

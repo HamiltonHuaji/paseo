@@ -191,6 +191,12 @@ export interface AgentCapabilityFlags {
   supportsRewindConversation?: boolean;
   supportsRewindFiles?: boolean;
   supportsRewindBoth?: boolean;
+  supportsNativeConversationFork?: boolean;
+}
+
+export interface AgentConversationForkInput {
+  boundaryMessageId: string;
+  targetConfig: AgentSessionConfig;
 }
 
 export interface AgentPersistenceHandle {
@@ -606,6 +612,20 @@ export interface ListImportableSessionsOptions {
   cwd?: string;
 }
 
+/** One bounded source read. An empty page can still have a continuation. */
+export interface ImportableSessionsPage {
+  sessions: ImportableProviderSession[];
+  nextCursor: string | null;
+  /** The provider applied its project/cwd scope, including equivalent worktrees. */
+  cwdScoped?: boolean;
+  /** A missing native continuation capability must not be presented as exhaustion. */
+  incompleteReason?: string;
+}
+
+export interface ListImportableSessionsPageOptions extends ListImportableSessionsOptions {
+  cursor?: string | null;
+}
+
 export interface ImportableProviderSession {
   providerHandleId: string;
   cwd: string;
@@ -616,6 +636,7 @@ export interface ImportableProviderSession {
 }
 
 export interface ImportProviderSessionInput {
+  fork?: boolean;
   providerHandleId: string;
   cwd: string;
 }
@@ -632,6 +653,20 @@ export interface ImportedTimelineEntry {
   /** Set on the last entry of a turn the provider reported stats for. */
   turnMetrics?: AgentMetric[];
 }
+
+/** Read-only native history. Pages are chronological; traversal starts at the tail. */
+export interface AgentHistoryReader {
+  readBefore(
+    cursor?: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    entries: (ImportedTimelineEntry & { turnId?: string; providerMessageId?: string })[];
+    nextCursor: string | null;
+  }>;
+  close(): Promise<void>;
+}
+
+export class AgentHistoryPaginationUnavailableError extends Error {}
 
 export interface ImportedProviderSession {
   session: AgentSession;
@@ -801,7 +836,9 @@ export interface AgentSession {
    * ended, so the stored options still match what runs.
    */
   applyOptions?(options: ProviderOptions): Promise<Record<string, unknown> | void>;
-  revertConversation?(input: { messageId: string }): Promise<void>;
+  revertConversation?(input: {
+    messageId: string;
+  }): Promise<void | { rollback: () => Promise<void> }>;
   revertFiles?(input: { messageId: string }): Promise<void>;
   revertBoth?(input: { messageId: string }): Promise<void>;
   /**
@@ -898,6 +935,12 @@ export interface AgentClient {
   >;
   readonly provider: AgentProvider;
   readonly capabilities: AgentCapabilityFlags;
+  openHistoryReader?(
+    handle: AgentPersistenceHandle,
+    config: AgentSessionConfig,
+    launchContext?: AgentLaunchContext,
+    signal?: AbortSignal,
+  ): Promise<AgentHistoryReader>;
   /** How ProviderSnapshotManager schedules and caches catalog discovery for this client. */
   readonly catalogRefresh?: ProviderCatalogRefreshMode;
   /** Sessions honor `AgentLaunchContext.wrap`. The provider registry sets it from the provider contract. */
@@ -920,6 +963,11 @@ export interface AgentClient {
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
     options?: AgentResumeSessionOptions,
+  ): Promise<AgentSession>;
+  forkSession?(
+    source: AgentSession,
+    input: AgentConversationForkInput,
+    launchContext?: AgentLaunchContext,
   ): Promise<AgentSession>;
   /** Equal keys share availability and catalogue discovery within this configured client.
    * Include the execution environment and effective configuration; omit to use target identity.
@@ -956,9 +1004,16 @@ export interface AgentClient {
   listControls?(config: AgentSessionConfig): Promise<AgentDraftControls>;
   /** Effective options: provider defaults from `config.json` deep-merged with the agent's own. */
   effectiveOptions?(own: ProviderOptions | undefined): ProviderOptions;
+  readSessionLineage?(
+    activitySessionIds?: readonly string[],
+    handles?: readonly AgentPersistenceHandle[],
+  ): Promise<import("./session-lineage.js").ProviderSessionLineage[]>;
   listImportableSessions?(
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]>;
+  listImportableSessionsPage?(
+    options: ListImportableSessionsPageOptions,
+  ): Promise<ImportableSessionsPage>;
   importSession?(
     input: ImportProviderSessionInput,
     context: ImportProviderSessionContext,

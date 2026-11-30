@@ -16,7 +16,7 @@ import {
 import {
   type HostAppearance,
   defaultHostAppearance,
-  HostAppearanceSchema,
+  normalizeStoredHostAppearance,
 } from "@/hosts/appearance";
 import { z } from "zod";
 
@@ -482,32 +482,32 @@ export function createRemoteSshHostConnection(input: {
 }
 
 const StoredHostConnectionSchema = z.discriminatedUnion("type", [
-  z.strictObject({ id: z.string(), type: z.literal("routed"), originServerId: z.string().min(1) }),
-  z.strictObject({
+  z.object({ id: z.string(), type: z.literal("routed"), originServerId: z.string().min(1) }),
+  z.object({
     id: z.string().optional(),
     type: z.literal("directTcp"),
     endpoint: z.string(),
     useTls: z.boolean().optional(),
     password: z.string().optional(),
   }),
-  z.strictObject({
+  z.object({
     id: z.string().optional(),
     type: z.literal("directSocket"),
     path: z.string(),
   }),
-  z.strictObject({
+  z.object({
     id: z.string().optional(),
     type: z.literal("directPipe"),
     path: z.string(),
   }),
-  z.strictObject({
+  z.object({
     id: z.string().optional(),
     type: z.literal("remoteSsh"),
     host: z.string(),
     sshPort: z.number().optional(),
     daemonPort: z.number().optional(),
   }),
-  z.strictObject({
+  z.object({
     id: z.string().optional(),
     type: z.literal("relay"),
     relayEndpoint: z.string(),
@@ -516,19 +516,26 @@ const StoredHostConnectionSchema = z.discriminatedUnion("type", [
     minimumSecurityMode: z.literal("protected").optional(),
   }),
 ]);
-const StoredHostProfileSchema = z.strictObject({
+const StoredHostProfileSchema = z.object({
   serverId: z.string().trim().min(1),
   password: z.string().optional(),
   label: z.string().optional(),
-  appearance: HostAppearanceSchema.optional(),
-  lifecycle: z.strictObject({}).optional(),
-  // Read one by one, so a connection kind another build wrote skips only that connection.
+  appearance: z.unknown().optional(),
+  lifecycle: z.object({}).optional(),
   connections: z.array(z.unknown()).min(1),
   preferredConnectionId: z.string().nullable().optional(),
   createdAt: z.string().datetime({ offset: true }).optional(),
   updatedAt: z.string().datetime({ offset: true }).optional(),
 });
 type StoredHostConnection = z.infer<typeof StoredHostConnectionSchema>;
+
+export function normalizeStoredHostConnection(value: unknown): HostConnection | null {
+  if (typeof value !== "object" || value === null) return null;
+  // Unknown persisted fields belong to another version. Validate the fields
+  // this runtime understands; the storage owner retains the original record.
+  const parsed = StoredHostConnectionSchema.safeParse(value);
+  return parsed.success ? normalizeStoredConnection(parsed.data) : null;
+}
 
 function normalizeStoredConnection(connection: StoredHostConnection): HostConnection | null {
   if (connection.type === "routed") return connection;
@@ -641,7 +648,7 @@ function readStoredHost(entry: unknown): StoredHostRead | null {
       serverId,
       ...(password ? { password } : {}),
       label,
-      appearance: record.appearance ?? defaultHostAppearance(),
+      appearance: normalizeStoredHostAppearance(record.appearance),
       lifecycle: defaultLifecycle(),
       connections,
       preferredConnectionId,

@@ -214,6 +214,27 @@ Permission requests are notification checkpoints, not the end of that subscripti
 The permission notification includes the normalized request plus the child and request IDs, so the caller can inspect it and respond without fetching agent status.
 A watched child that closes before its finish event also notifies the caller so delegated work cannot disappear silently during archive or workspace teardown.
 
+### Conversation lineage
+
+Keep conversation origins separate from management labels. Forking, copying, and rewinding do
+not create a managed parent or an archive cascade. Paseo IDs remain stable across rewind;
+native branch IDs remain aliases, and each operation retains its source and result identity.
+
+Native headers alone do not prove the historical source host: imported files may come from
+another machine. Resolving a source session and recovering every historical operation detail
+are separate questions. The positive recovery and ambiguity requirements belong to
+[SESSION-03](contracts/sessions.md#session-03--可追溯且独立的会话关系); do not turn absent
+new metadata into a blanket rule that legacy relationships must disappear.
+
+Keep the current addressable source separate from the historical operation host. A recovered
+local owner can supply a navigation target without claiming where the original fork happened.
+The legacy recovery failure and its repair are recorded in the
+[0.13.4 review](contracts/reviews/0.13.4.md). Recovery remains read-only with respect to provider writers.
+
+The Sessions relationship details require `server_info.features.sessionLineage`. Older snapshots
+still parse; the older `forkedFrom` field remains available for wire compatibility. Wire acceptance
+does not by itself verify the relationship continuity required by SESSION-03.
+
 ## Provider-managed child agents
 
 Some providers can create their own child sessions inside one provider runtime. OMP's task tool reports these with `child_session` events; `AgentManager` imports the live provider handle, stamps `paseo.parent-agent-id`, and surfaces the result as a normal subagent in the parent's subagents track.
@@ -326,8 +347,9 @@ An empty active list cannot cancel an explicit History selection. Agent-detail l
 not own selection or release the explicit open.
 
 Persisted resume, native restore, and both live and stored-only archive enter the same per-agent
-lifecycle queue. Resume chooses its history or interactive purpose from the durable record after
-entering that queue. Shutdown must finish before the manager releases runtime ownership; a failed
+lifecycle queue. Resume checks the durable archive state after entering that queue; an archived
+record always uses the history purpose. Detail, timeline, and fork-context reads request history
+even for closed, unarchived records. Shutdown must finish before the manager releases runtime ownership; a failed
 close retains the runtime for cleanup and blocks replacement through that close operation.
 
 Authoritative timeline catch-up can use a runtime-only `history` resume purpose. The retained
@@ -335,8 +357,13 @@ history session contains only the read results and must release its provider pro
 finishes. Codex reads the persisted thread and child histories on a temporary app-server and never
 loads, resumes, or unarchives a native thread, including legacy records whose native archive failed.
 ACP providers spawn the CLI, replay the session through `session/load`, and terminate the process
-before returning. Interactive resume remains responsible for repairing a provider session archived
-outside Paseo while its Paseo agent is active.
+before returning. A Codex history session opens an interactive connection when an explicit prompt,
+rewind, compact, or goal operation needs it. Interactive resume remains responsible for repairing
+a provider session archived outside Paseo while its Paseo agent is active. Historical child
+started/interacted events carry an unknown execution status until live evidence replaces it;
+an explicit interruption remains canceled. Unknown children show a neutral label and are excluded
+from finished-child dismissal. Older clients retain their legacy status interpretation because the
+wire status enum remains unchanged.
 
 Provider session connection owns every process it spawns until the session is registered with
 `AgentManager`. If initialization, persisted-session resume, or initial history hydration fails,

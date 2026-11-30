@@ -1,3 +1,8 @@
+import { decodeTunnelStreamFrame } from "@getpaseo/protocol/binary-frames/index";
+import { ExperimentService } from "./experiments/service.js";
+import { WorkService } from "./work-objects/service.js";
+import type { SkillRepositoryService } from "./skill-repositories/service.js";
+import { currentDaemonDistribution } from "./session/daemon/distribution.js";
 import {
   ChunkedTransport,
   ChunkedTransportProtocolError,
@@ -618,6 +623,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
   private readonly workspaceBaseBranch: WorkspaceBaseBranchService;
+  private readonly skillRepositoryService?: SkillRepositoryService;
   private readonly workspaceLabelService: WorkspaceLabelService | null;
   private readonly scheduleService: ScheduleService;
   private readonly checkoutDiffManager: CheckoutDiffManager;
@@ -750,6 +756,8 @@ export class VoiceAssistantWebSocketServer {
     workspaceLabelService?: WorkspaceLabelService,
     workspaceArchiveOperations?: WorkspaceArchiveOperations,
     pushNotifications?: PushNotifications,
+    skillRepositoryService?: SkillRepositoryService,
+    private readonly workDomain?: { experiments: ExperimentService; works: WorkService },
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceSetupRuntime = workspaceSetupRuntime;
@@ -825,6 +833,7 @@ export class VoiceAssistantWebSocketServer {
     );
     this.projectRegistry = projectRegistry ?? createNoopProjectRegistry();
     this.workspaceRegistry = workspaceRegistry ?? createNoopWorkspaceRegistry();
+    this.skillRepositoryService = skillRepositoryService;
     this.workspaceLabelService = workspaceLabelService ?? null;
     const requiredServices = requireWebSocketServices({
       scheduleService,
@@ -1442,8 +1451,31 @@ export class VoiceAssistantWebSocketServer {
       return Promise.reject(new Error("Source is closed"));
     return transport.send(frame, { waitForDrain, byteLength: bytes });
   }
+  private readonly timelineDeliveries = new WeakMap<WebSocketLike, Promise<void>>();
 
   private async sendMessageToClientAndWait(
+    ws: WebSocketLike,
+    message: WSOutboundMessage,
+  ): Promise<void> {
+    const isTimeline =
+      message.type === "session" &&
+      (message.message.type === "fetch_agent_timeline_response" ||
+        message.message.type === "agent.provider_subagents.timeline.get.response");
+    if (!isTimeline) return this.sendJsonToClientAndWait(ws, message);
+
+    // Keep queued histories as shared item references until the preceding
+    // response drains. Ordinary RPC replies do not wait in this queue.
+    const previous = this.timelineDeliveries.get(ws) ?? Promise.resolve();
+    const sending = previous.catch(() => {}).then(() => this.sendJsonToClientAndWait(ws, message));
+    this.timelineDeliveries.set(ws, sending);
+    try {
+      await sending;
+    } finally {
+      if (this.timelineDeliveries.get(ws) === sending) this.timelineDeliveries.delete(ws);
+    }
+  }
+
+  private async sendJsonToClientAndWait(
     ws: WebSocketLike,
     message: WSOutboundMessage,
   ): Promise<void> {
@@ -1458,12 +1490,25 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
+  private binaryDeliveryIdentity(ws: WebSocketLike, frame: Uint8Array): Record<string, unknown> {
+    const identity = this.socketIdentities.get(ws);
+    const tunnel = decodeTunnelStreamFrame(frame);
+    return {
+      ...(identity ? toConnectionLogFields(identity) : {}),
+      ...(tunnel ? { tunnelId: tunnel.tunnelId } : {}),
+    };
+  }
+
   private sendBinaryToClient(ws: WebSocketLike, frame: Uint8Array, reportRejection = true): void {
     if (!this.sessions.get(ws)?.session.delivery.permitsBinary(ws, frame)) {
       this.incrementRuntimeCounter("applicationBinaryRejected");
       if (reportRejection)
-        this.logger.warn({ bytes: frame.byteLength }, "ws_application_binary_delivery_denied");
-      return;
+        this.logger.warn(
+          { bytes: frame.byteLength, ...this.binaryDeliveryIdentity(ws, frame) },
+          "ws_application_binary_delivery_denied",
+        );
+      ws.close(1011, "Binary delivery owner unavailable");
+      throw new Error("Binary delivery owner unavailable");
     }
     this.sendFrameToClient(ws, frame, outboundFrameByteLength(frame), () => {
       this.runtimeMetrics.recordOutboundBinaryFrame(ws.bufferedAmount);
@@ -1473,14 +1518,19 @@ export class VoiceAssistantWebSocketServer {
   private async sendBinaryToClientAndWait(ws: WebSocketLike, frame: Uint8Array): Promise<void> {
     if (!this.sessions.get(ws)?.session.delivery.permitsBinary(ws, frame)) {
       this.incrementRuntimeCounter("applicationBinaryRejected");
-      this.logger.warn({ bytes: frame.byteLength }, "ws_application_binary_delivery_denied");
-      return;
+      this.logger.warn(
+        { bytes: frame.byteLength, ...this.binaryDeliveryIdentity(ws, frame) },
+        "ws_application_binary_delivery_denied",
+      );
+      ws.close(1011, "Binary delivery owner unavailable");
+      throw new Error("Binary delivery owner unavailable");
     }
     try {
       await this.sendSocketFrame(ws, frame, frame.byteLength, true);
       this.runtimeMetrics.recordOutboundBinaryFrame(ws.bufferedAmount);
     } catch (err) {
-      this.logger.warn({ err }, "ws_send_failed");
+      this.logger.warn(this.binaryDeliveryIdentity(ws, frame), "ws_binary_send_failed");
+      ws.close(1011, "Binary delivery failed");
       throw err;
     }
   }
@@ -1773,9 +1823,13 @@ export class VoiceAssistantWebSocketServer {
       agentMessages: this.agentMessages,
       creationService: this.creationService,
       projectRegistry: this.projectRegistry,
+      experimentService:
+        this.workDomain?.experiments ?? new ExperimentService(this.projectRegistry),
+      workService: this.workDomain?.works,
       workspaceRegistry: this.workspaceRegistry,
       workspaceBaseBranch: this.workspaceBaseBranch,
       workspaceLabelService: this.workspaceLabelService ?? undefined,
+      skillRepositoryService: this.skillRepositoryService,
       directorySync: this.directorySync,
       scheduleService: this.scheduleService,
       checkoutDiffManager: this.checkoutDiffManager,
@@ -2112,12 +2166,28 @@ export class VoiceAssistantWebSocketServer {
       hostname: getHostName(),
       version: this.daemonVersion,
       ...(machineKind ? { machineKind } : {}),
+      distribution: {
+        packageName: currentDaemonDistribution.packageName,
+        version:
+          currentDaemonDistribution.kind !== "official"
+            ? currentDaemonDistribution.version
+            : this.daemonVersion,
+      },
       sourceId: session.getHostSourceId(),
       permissions: session.getPermissions(),
       // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
       desktopManaged: this.daemonRuntimeConfig?.desktopManaged === true,
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
+      ...(this.daemonRuntimeConfig?.experimentViewer
+        ? { experimentViewer: this.daemonRuntimeConfig.experimentViewer }
+        : {}),
       features: {
+        experimentViewerTransport: true,
+        tunnelStreamV3: true,
+        viewerHttpProxy: true,
+        viewerHttpFlowControl: true,
+        experimentViewerListenControl:
+          this.daemonRuntimeConfig?.configureExperimentViewerHost !== undefined,
         connectedHosts: true,
         hostMultiplexing: true,
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.
@@ -2130,6 +2200,9 @@ export class VoiceAssistantWebSocketServer {
         entityMetadata: true,
         diffSubscription: true,
         binaryChunkingV1: true,
+        ...(this.skillRepositoryService
+          ? { skillRepositories: true, skillRepositoryManagement: true }
+          : {}),
         agentRequestReceipts: true,
         workspaceRequestReceipts: true,
         creationLifecycle: true,
@@ -2151,6 +2224,9 @@ export class VoiceAssistantWebSocketServer {
         workspaceSetupRun: true,
         workspaceSetupObservation: true,
         workspaceSortTimes: true,
+        sessionCanvas: true,
+        experiments: true,
+        works: true,
         // COMPAT(providersSnapshot): keep optional until all clients rely on snapshot flow.
         providersSnapshot: true,
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
@@ -2226,6 +2302,7 @@ export class VoiceAssistantWebSocketServer {
         workspaceTerminals: true,
         // COMPAT(rewind): added in v0.1.X, drop the gate when floor >= v0.1.X.
         rewind: true,
+        sessionLineage: true,
         // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
         agentTimelinePromptIndex: true,
         // COMPAT(agentHistorySearch): added in v0.3.0, remove gate after 2027-02-07.
@@ -2264,10 +2341,18 @@ export class VoiceAssistantWebSocketServer {
         daemonSelfUpdate: this.daemonRuntimeConfig?.desktopManaged !== true,
         // COMPAT(terminalsSurviveRestart): added in v0.12.0, remove gate after 2027-04-21.
         terminalsSurviveRestart: true,
+        daemonUpdateControl:
+          this.daemonRuntimeConfig?.desktopManaged !== true &&
+          currentDaemonDistribution.kind !== "source",
+        daemonUpdateUpload:
+          this.daemonRuntimeConfig?.desktopManaged !== true &&
+          currentDaemonDistribution.kind === "bundled",
         // COMPAT(agentForkContext): added in v0.1.102, remove gate after 2026-12-28.
         agentForkContext: true,
         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
         agentForkContextCursor: true,
+        // COMPAT(agentConversationFork): added in v0.6.2, remove after 2027-08-27.
+        agentConversationFork: true,
         // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
         providerSubagents: true,
         // COMPAT(agentBackgroundWork): added after v0.11.0-beta.5, remove gate after 2027-04-06.
@@ -2306,8 +2391,10 @@ export class VoiceAssistantWebSocketServer {
         hermesProvider: this.providerSnapshotManager.supportsConfigRequiredProvider("hermes"),
         // COMPAT(importSessionWorkspaceTarget): added in v0.1.110, remove gate after 2027-01-16.
         importSessionWorkspaceTarget: true,
+        importSessionFork: true,
         // COMPAT(importSessionSearch): added in v0.7.3, remove gate after 2027-03-02.
         importSessionSearch: true,
+        importSessionPagination: true,
         // COMPAT(forgeProviders): added in v0.2.0-beta.1. Drop the gate after
         // 2027-01-17 once the supported daemon floor is >= v0.2.0.
         forgeProviders: true,
@@ -2363,6 +2450,21 @@ export class VoiceAssistantWebSocketServer {
         config: toWireDaemonConfig(config),
       },
     });
+  }
+
+  public broadcastServerInfo(): void {
+    for (const connection of new Set(this.sessions.values())) {
+      if (
+        ![...connection.sockets].some((socket) =>
+          connection.session.wantsSourceEvent(socket, "status.server_info"),
+        )
+      )
+        continue;
+      connection.session.publish({
+        type: "status",
+        payload: this.buildServerInfoStatusPayload(connection.session),
+      });
+    }
   }
 
   private broadcastCapabilitiesUpdate(): void {

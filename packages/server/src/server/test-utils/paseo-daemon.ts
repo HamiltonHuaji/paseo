@@ -1,3 +1,4 @@
+import { resolveSkillTargets } from "../orchestration-skills/internal/paths.js";
 import { BuiltinPluginLoader } from "../plugins/builtin/index.js";
 import os from "node:os";
 import path from "node:path";
@@ -116,6 +117,8 @@ export async function createTestPaseoDaemon(
     const logger = options.logger ?? pino({ level: "silent" });
     const daemon = await createPaseoDaemon(config, logger, {
       getTailscaleNetwork: options.getTailscaleNetwork,
+      orchestrationSkillTargets: () =>
+        resolveSkillTargets(path.join(paseoHomeRoot, "provider-home")),
       builtinPlugins: options.builtinPlugins ?? new BuiltinPluginLoader(undefined, []),
       lazyTerminalWorker: options.lazyTerminalWorker ?? true,
       serverFeatureOverrides: {

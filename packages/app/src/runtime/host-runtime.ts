@@ -19,11 +19,9 @@ import {
   createRemoteSshHostConnection,
   forgetUnreadableHost,
   pinRelayProtectedSecurityInProfiles,
-  readHostRegistry,
   upsertHostConnectionInProfiles,
   registryHasConnection,
   relayConnectionFromOffer,
-  writeHostRegistry,
   type HostConnection,
   type HostProfile,
   type UnreadableHostEntries,
@@ -51,6 +49,7 @@ import { connectToDaemon, getConnectionAuthFailureReason } from "@/utils/test-da
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
 import { readValidatedString } from "@/storage/validated-storage";
+import { HostRegistryStorage } from "./host-registry-storage";
 import {
   selectBestConnection,
   type ConnectionCandidate,
@@ -81,6 +80,7 @@ import {
   getDesktopBrowserHostRegistration,
   mountBrowserAutomationDaemonClientHandler,
 } from "@/desktop/browser/automation/handler";
+import { mountSkillRepositoryExecutor } from "@/skill-repositories/executor";
 import { schedulesQueryBaseKey } from "@/schedules/aggregated-schedules";
 import { dispatchComposerAgentMessage, sendQueuedComposerMessageNow } from "@/composer/actions";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
@@ -703,8 +703,12 @@ function createDefaultDeps(
         queryClient,
         serverId: host.serverId,
       });
+      const unmountSkillRepositories = mountSkillRepositoryExecutor(client, host.serverId);
       if (!browserHostRegistration) {
-        return unmountServerData;
+        return () => {
+          unmountSkillRepositories();
+          unmountServerData();
+        };
       }
       const unmountBrowserAutomation = mountBrowserAutomationDaemonClientHandler(
         client,
@@ -713,6 +717,7 @@ function createDefaultDeps(
       );
       return () => {
         unmountBrowserAutomation();
+        unmountSkillRepositories();
         unmountServerData();
       };
     },
@@ -1813,7 +1818,6 @@ export class HostRuntimeController {
   }
 }
 
-const REGISTRY_STORAGE_KEY = "@paseo:daemon-registry";
 const LOCALHOST_FALLBACK_ENDPOINT = "localhost:6767";
 const DEFAULT_LOCALHOST_BOOTSTRAP_TIMEOUT_MS = 2500;
 const E2E_STORAGE_KEY = "@paseo:e2e";
@@ -1925,6 +1929,7 @@ export class HostRuntimeStore {
   private registryLoad: Promise<void> | null = null;
   private readonly hostConfirmations = new HostConfirmations();
   private storage: HostRuntimeStorage;
+  private readonly hostRegistryStorage: HostRegistryStorage;
   private replicaCache: ReplicaCache;
   private readonly revokePushNotifications: typeof revokePushNotifications;
 
@@ -1936,6 +1941,7 @@ export class HostRuntimeStore {
   }) {
     this.deps = input?.deps ?? createDefaultDeps((serverId) => this.getClient(serverId));
     this.storage = input?.storage ?? AsyncStorage;
+    this.hostRegistryStorage = new HostRegistryStorage(this.storage);
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
   }
@@ -2015,23 +2021,12 @@ export class HostRuntimeStore {
   }
 
   private async loadFromStorage(): Promise<void> {
-    let shouldPersistHosts = false;
     let profiles: HostProfile[] = [];
     try {
-      const stored = await this.readStoredRegistry();
-      if (stored) {
-        // An entry this build can't read skips only that host or connection, and stays stored.
-        const registry = readHostRegistry(stored);
-        this.unreadableHosts = registry.unreadable;
-        // COMPAT(connectionPassword): added in v0.9.1, remove after 2027-03-24 with stored-password migration.
-        if (registry.movedConnectionPassword) {
-          shouldPersistHosts = true;
-        }
-        profiles = registry.hosts.filter((entry) => !isPlaceholderServerId(entry.serverId));
-        if (profiles.length !== registry.hosts.length) {
-          shouldPersistHosts = true;
-        }
-      }
+      const stored = await this.hostRegistryStorage.read();
+      profiles = stored.filter((entry) => !isPlaceholderServerId(entry.serverId));
+      this.hosts = profiles;
+      this.replicaCache.setHosts(profiles.map((profile) => profile.serverId));
       projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
       await projectIconCache.restore();
       this.setHostsAndSync(profiles);
@@ -2046,11 +2041,6 @@ export class HostRuntimeStore {
     } finally {
       this.hostRegistryStatus = "ready";
       this.emitHostList();
-      if (shouldPersistHosts) {
-        void this.persistHosts().catch((error) =>
-          console.error("[HostRuntime] Failed to persist host registry", error),
-        );
-      }
     }
   }
 
@@ -2632,27 +2622,7 @@ export class HostRuntimeStore {
   }
 
   private async persistHosts(hosts = this.hosts): Promise<void> {
-    await this.storage.setItem(
-      REGISTRY_STORAGE_KEY,
-      JSON.stringify(writeHostRegistry(hosts, this.unreadableHosts)),
-    );
-  }
-
-  /**
-   * Reads the stored registry without removing it. A value that isn't a JSON array is copied to
-   * `<key>:unreadable` first, because the next save overwrites the key.
-   */
-  private async readStoredRegistry(): Promise<unknown[] | null> {
-    const raw = await this.storage.getItem(REGISTRY_STORAGE_KEY);
-    if (raw === null) return null;
-    try {
-      const value: unknown = JSON.parse(raw);
-      if (Array.isArray(value)) return value;
-    } catch {
-      // Not JSON: copied aside below.
-    }
-    await this.storage.setItem(`${REGISTRY_STORAGE_KEY}:unreadable`, raw);
-    return null;
+    await this.hostRegistryStorage.write(hosts);
   }
 
   private emitHostList(): void {
@@ -3120,18 +3090,28 @@ export class HostRuntimeStore {
     await replica.prepare(agentId);
   }
 
+  refreshAgentTimeline(serverId: string, agentId: string): void {
+    useSessionStore.getState().sessions[serverId]?.viewedTimelineSync?.replaceTimeline(agentId);
+  }
+
   async fetchAgentTimeline(
     serverId: string,
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+    isCurrent: () => boolean = () => true,
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
     const owner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
-    const page = await directory.fetchTimeline(agentId, request);
-    if (owner && useSessionStore.getState().sessions[serverId]?.viewedTimelineSync === owner) {
+    const guard = owner?.captureRequest(
+      agentId,
+      () =>
+        isCurrent() && useSessionStore.getState().sessions[serverId]?.viewedTimelineSync === owner,
+    );
+    const page = await directory.fetchTimeline(agentId, request, guard);
+    if (owner && guard?.isCurrent()) {
       owner.flushStreamAgent(agentId);
-      owner.applyTimelineResponse(page);
+      if (guard.isCurrent()) owner.applyTimelineResponse(page);
     }
     return page;
   }

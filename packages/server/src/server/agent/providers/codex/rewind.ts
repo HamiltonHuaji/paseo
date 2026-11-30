@@ -48,8 +48,8 @@ export async function revertCodexConversation(input: {
   cwd?: string | null;
   model?: string | null;
   serviceTier?: string | null;
+  developerInstructions?: string | null;
   config?: Record<string, unknown> | null;
-  developerInstructions?: string;
   userMessageTurns: CodexUserMessageTurnIndex;
   threadRollbackAvailable: boolean;
   setThreadId: (threadId: string) => void | Promise<void>;
@@ -76,8 +76,8 @@ export async function revertCodexConversation(input: {
     cwd: input.cwd ?? null,
     model: input.model ?? null,
     serviceTier: input.serviceTier ?? null,
-    ...(input.config ? { config: input.config } : {}),
     ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {}),
+    ...(input.config ? { config: input.config } : {}),
     // Paseo re-reads the rewound thread through paged history, not the fork reply.
     excludeTurns: true,
     persistExtendedHistory: true,

@@ -38,9 +38,7 @@ import {
   getSessionTitle,
   hasMoreSessions,
   resolveDirectoryLabel,
-  nextPageLimit,
   PER_PROVIDER_LIMIT,
-  previousPageLimit,
   type ProviderErrorRow,
   resolveImportTarget,
   resolveProvidersToFetch,
@@ -61,9 +59,9 @@ type RecentProviderSessionsClient = Pick<
 type ImportedAgent = Awaited<ReturnType<RecentProviderSessionsClient["importAgent"]>>;
 
 interface ImportSessionSheetProps {
+  serverId: string | null;
   visible: boolean;
   client: RecentProviderSessionsClient | null;
-  serverId: string | null;
   cwd?: string | null;
   workspaceId?: string | null;
   onClose: () => void;
@@ -106,51 +104,42 @@ interface SessionsQueryConfig {
   // in-flight daemon requests behind a dead provider (#2512).
   retry: false;
   refetchOnMount: true;
-  placeholderData: () => RecentSessionsResponse | undefined;
   queryFn: () => Promise<RecentSessionsResponse>;
 }
 
 function buildSessionsQueriesConfig(args: {
   queryClient: QueryClient;
   providersToFetch: AgentProvider[] | null;
+  serverId: string | null;
   visible: boolean;
   client: RecentProviderSessionsClient | null;
-  serverId: string | null;
   cwd: string | null;
   query: string;
   limit: number;
   hostDisconnectedMessage?: string;
 }): SessionsQueryConfig[] {
-  const { queryClient, providersToFetch, visible, client, serverId, cwd, query, limit } = args;
+  const { providersToFetch, visible, client, serverId, cwd, query, limit } = args;
   const { hostDisconnectedMessage } = args;
   if (providersToFetch === null) return [];
   const enabled = visible && Boolean(client);
-  const previousLimit = previousPageLimit(limit);
   return providersToFetch.map((provider) => ({
     queryKey: buildSessionsQueryKey({ serverId, cwd, query, limit, provider }),
     enabled,
     retry: false as const,
-    // An import can invalidate an inactive host. Refresh its listing when observed again.
     refetchOnMount: true as const,
-    // While Load more fetches the next page, keep showing the page it grew from. React Query's
-    // keepPreviousData cannot do this here: useQueries gives a changed key a new observer, which
-    // has no previous data, so the rows would vanish and the list would remount at the top.
-    placeholderData: () =>
-      previousLimit === null
-        ? undefined
-        : queryClient.getQueryData<RecentSessionsResponse>(
-            buildSessionsQueryKey({ serverId, cwd, query, limit: previousLimit, provider }),
-          ),
     queryFn: async () => {
       if (!client) {
         throw new Error(hostDisconnectedMessage ?? i18n.t("workspace.terminal.hostDisconnected"));
       }
-      return await client.fetchRecentProviderSessions({
+      const result = await client.fetchRecentProviderSessions({
+        cursor: null,
         ...(cwd ? { cwd } : {}),
         providers: [provider],
         limit,
         ...(query ? { query } : {}),
       });
+      if (!result.pageInfo) throw new Error("Host did not return session pagination information");
+      return result;
     },
   }));
 }
@@ -161,7 +150,10 @@ interface SheetStatusMessagesProps {
   hasNoImportableProviders: boolean;
   isLoadingSessions: boolean;
   hasRows: boolean;
-  importErrored: boolean;
+  importError: Error | null;
+  supportsImportFork: boolean;
+  onRetryImport(): void;
+  onImportCopy(): void;
 }
 
 function SheetStatusMessages({
@@ -170,7 +162,10 @@ function SheetStatusMessages({
   hasNoImportableProviders,
   isLoadingSessions,
   hasRows,
-  importErrored,
+  importError,
+  supportsImportFork,
+  onRetryImport,
+  onImportCopy,
 }: SheetStatusMessagesProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
@@ -191,8 +186,27 @@ function SheetStatusMessages({
           <Text style={styles.statusText}>{t("importSession.status.loading")}</Text>
         </View>
       ) : null}
-      {importErrored ? (
-        <Text style={styles.statusText}>{t("importSession.status.failedImport")}</Text>
+      {importError ? (
+        <Text selectable accessibilityRole="alert" style={styles.statusText}>
+          {t("importSession.status.failedImport")}
+          {"\n"}
+          {importError.message}
+        </Text>
+      ) : null}
+      {importError?.message.includes("already has an active writer") ? (
+        <View>
+          <Text style={styles.statusText}>{t("importSession.status.writerLocked")}</Text>
+          <Button variant="outline" onPress={onRetryImport}>
+            {t("importSession.status.retryImport")}
+          </Button>
+          {supportsImportFork ? (
+            <Button variant="outline" onPress={onImportCopy}>
+              {t("importSession.status.importCopy")}
+            </Button>
+          ) : (
+            <Text style={styles.statusText}>{t("importSession.status.updateForCopy")}</Text>
+          )}
+        </View>
       ) : null}
     </>
   );
@@ -227,7 +241,9 @@ function ProviderErrorBannerRow({
     <View style={styles.errorRow}>
       <View style={styles.errorContent}>
         <Text style={styles.errorText}>
-          {t("importSession.status.failedProvider", { provider: row.label })}
+          {row.incomplete
+            ? row.label
+            : t("importSession.status.failedProvider", { provider: row.label })}
         </Text>
         {row.message ? (
           <Text style={styles.errorDetail} selectable>
@@ -379,7 +395,15 @@ function getSessionRowKey(entry: FetchRecentProviderSessionEntry): string {
 }
 
 function hasListHeader(
-  input: SheetStatusMessagesProps & {
+  input: Pick<
+    SheetStatusMessagesProps,
+    | "isClientReady"
+    | "isSnapshotUnsupported"
+    | "hasNoImportableProviders"
+    | "isLoadingSessions"
+    | "hasRows"
+  > & {
+    importErrored: boolean;
     showFilter: boolean;
     hasProviderErrors: boolean;
   },
@@ -505,11 +529,12 @@ export function ImportSessionSheet({
   // an imported agent lands.
   const [isShowingAllDirectories, setIsShowingAllDirectories] = useState(false);
   const [searchInput, setSearchInput] = useState("");
-  const [pageLimit, setPageLimit] = useState(PER_PROVIDER_LIMIT);
+  const pageLimit = PER_PROVIDER_LIMIT;
   const [selectedProvider, setSelectedProvider] = useState<string>(ALL_FILTER_VALUE);
 
   const scopeCwd = isShowingAllDirectories ? null : (cwd ?? null);
   const supportsSearch = useHostFeature(serverId, "importSessionSearch");
+  const supportsImportFork = useHostFeature(serverId, "importSessionFork");
   const query = useDebouncedValue(supportsSearch ? searchInput : "", SEARCH_DEBOUNCE_MS).trim();
 
   useEffect(() => {
@@ -518,19 +543,15 @@ export function ImportSessionSheet({
     setSearchInput("");
   }, [visible]);
 
-  // A narrower or wider list starts at page one; keeping a grown limit would
-  // fetch 200 rows for a query that matches three.
-  useEffect(() => {
-    setPageLimit(PER_PROVIDER_LIMIT);
-  }, [query, scopeCwd]);
-
   const { entries: snapshotEntries, supportsSnapshot } = useProvidersSnapshot(serverId, {
     cwd: scopeCwd,
     enabled: visible,
   });
   const supportsWorkspaceTarget = useHostFeature(serverId, "importSessionWorkspaceTarget");
+  const supportsPagination = useHostFeature(serverId, "importSessionPagination");
   const requiresHostUpgrade = requiresImportSessionsHostUpgrade({
     supportsSnapshot,
+    supportsPagination,
     workspaceId,
     supportsWorkspaceTarget,
   });
@@ -555,9 +576,9 @@ export function ImportSessionSheet({
       buildSessionsQueriesConfig({
         queryClient,
         providersToFetch,
+        serverId,
         visible,
         client,
-        serverId,
         cwd: scopeCwd,
         query,
         limit: pageLimit,
@@ -683,7 +704,7 @@ export function ImportSessionSheet({
   );
 
   const importMutation = useMutation({
-    mutationFn: async (entry: FetchRecentProviderSessionEntry) => {
+    mutationFn: async (entry: FetchRecentProviderSessionEntry & { fork?: boolean }) => {
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
@@ -699,6 +720,7 @@ export function ImportSessionSheet({
       const agent = await client.importAgent({
         providerId: entry.providerId,
         providerHandleId: entry.providerHandleId,
+        ...(entry.fork ? { fork: true } : {}),
         cwd: entry.cwd,
         ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
       });
@@ -715,6 +737,14 @@ export function ImportSessionSheet({
       }
     },
   });
+
+  const handleRetryImport = useCallback(() => {
+    if (importMutation.variables) importMutation.mutate(importMutation.variables);
+  }, [importMutation]);
+  const handleImportCopy = useCallback(() => {
+    if (importMutation.variables)
+      importMutation.mutate({ ...importMutation.variables, fork: true });
+  }, [importMutation]);
 
   const importingSessionKey =
     importMutation.isPending && importMutation.variables
@@ -737,26 +767,61 @@ export function ImportSessionSheet({
   const isRefreshing = queries.some((providerQuery) => providerQuery.isFetching);
 
   const handleRefresh = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: sessionsQueryRoot });
-  }, [queryClient, sessionsQueryRoot]);
+    // Observer refetch restores the initial-page query function after an explicit
+    // continuation fetch temporarily supplied its own function to the cache.
+    for (const providerQuery of queries) void providerQuery.refetch();
+  }, [queries]);
 
-  const handleRetryProvider = useCallback(
+  const loadProviderPage = useCallback(
     (provider: string) => {
-      void queryClient.refetchQueries({
-        queryKey: buildSessionsQueryKey({
-          serverId,
-          cwd: scopeCwd,
-          query,
-          limit: pageLimit,
-          provider,
-        }),
-      });
+      const index = queriesConfig.findIndex((entry) => entry.queryKey.at(-1) === provider);
+      const config = queriesConfig[index];
+      if (!config || !client) return;
+      const previous = queryClient.getQueryData<RecentSessionsResponse>(config.queryKey);
+      const cursor = previous?.pageInfo?.endCursor;
+      if (!previous || !cursor) {
+        void queries[index]?.refetch();
+        return;
+      }
+      void queryClient
+        .fetchQuery({
+          queryKey: config.queryKey,
+          retry: false,
+          staleTime: 0,
+          queryFn: async () => {
+            const next = await client.fetchRecentProviderSessions({
+              providers: [provider],
+              cursor,
+              limit: PER_PROVIDER_LIMIT,
+              ...(scopeCwd ? { cwd: scopeCwd } : {}),
+              ...(query ? { query } : {}),
+            });
+            if (!next.pageInfo)
+              throw new Error("Host did not return session pagination information");
+            return {
+              ...next,
+              entries: [...previous.entries, ...next.entries],
+              filteredAlreadyImportedCount:
+                (previous.filteredAlreadyImportedCount ?? 0) +
+                (next.filteredAlreadyImportedCount ?? 0),
+            };
+          },
+        })
+        .catch(() => undefined); // The query retains rows and exposes the failure and retry.
     },
-    [pageLimit, query, queryClient, scopeCwd, serverId],
+    [client, queriesConfig, queries, queryClient, scopeCwd, query],
   );
 
+  const handleRetryProvider = loadProviderPage;
   const handleShowAll = useCallback(() => setIsShowingAllDirectories(true), []);
-  const handleLoadMore = useCallback(() => setPageLimit(nextPageLimit), []);
+  const handleLoadMore = useCallback(() => {
+    for (const provider of providersToFetch ?? []) {
+      if (selectedProvider !== ALL_FILTER_VALUE && selectedProvider !== provider) continue;
+      const config = queriesConfig.find((entry) => entry.queryKey.at(-1) === provider);
+      const data = config && queryClient.getQueryData<RecentSessionsResponse>(config.queryKey);
+      if (data?.pageInfo?.hasMore) loadProviderPage(provider);
+    }
+  }, [loadProviderPage, providersToFetch, selectedProvider, queriesConfig, queryClient]);
 
   const hosts = useHosts();
   const hostLabel = useMemo(
@@ -825,7 +890,13 @@ export function ImportSessionSheet({
     providerLabelById,
   });
   const showFilter = filterProviders.length > 1;
-  const showLoadMore = hasMoreSessions(queries, pageLimit);
+  const showLoadMore = hasMoreSessions(
+    queries.filter(
+      (_entry, index) =>
+        selectedProvider === ALL_FILTER_VALUE || providersToFetch?.[index] === selectedProvider,
+    ),
+  );
+
   const showListHeader = hasListHeader({
     showFilter,
     isClientReady: Boolean(client),
@@ -880,7 +951,10 @@ export function ImportSessionSheet({
             hasNoImportableProviders={hasNoImportableProviders}
             isLoadingSessions={isLoadingSessions}
             hasRows={visibleEntries.length > 0}
-            importErrored={importMutation.isError}
+            importError={importMutation.error}
+            supportsImportFork={supportsImportFork}
+            onRetryImport={handleRetryImport}
+            onImportCopy={handleImportCopy}
           />
           {providerErrorRows.length > 0 ? (
             <ProviderErrorBanner rows={providerErrorRows} onRetry={handleRetryProvider} />
@@ -905,7 +979,10 @@ export function ImportSessionSheet({
       hasNoImportableProviders,
       isLoadingSessions,
       visibleEntries.length,
-      importMutation.isError,
+      importMutation.error,
+      handleRetryImport,
+      handleImportCopy,
+      supportsImportFork,
       providerErrorRows,
       handleRetryProvider,
     ],
@@ -925,10 +1002,20 @@ export function ImportSessionSheet({
             </Button>
           </View>
         ) : null}
-        {showEmptyState ? <SheetEmptyState title={emptyStateTitle} /> : null}
+        {showEmptyState && !showLoadMore && providerErrorRows.length === 0 ? (
+          <SheetEmptyState title={emptyStateTitle} />
+        ) : null}
       </>
     ),
-    [showLoadMore, handleLoadMore, isRefreshing, t, showEmptyState, emptyStateTitle],
+    [
+      showLoadMore,
+      handleLoadMore,
+      isRefreshing,
+      t,
+      showEmptyState,
+      emptyStateTitle,
+      providerErrorRows.length,
+    ],
   );
   return (
     <SessionRows

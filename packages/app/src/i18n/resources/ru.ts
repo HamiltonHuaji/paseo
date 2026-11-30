@@ -1,3 +1,5 @@
+import { sessionCanvas } from "./session-canvas";
+import { heartbeatSettings } from "./heartbeat-settings";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -7,6 +9,17 @@ export const ru: TranslationResources = {
     empty: "Нет результатов",
     failed: "Не удалось выполнить поиск: {{message}}",
   },
+  boardCanvas: {
+    zoomOut: "Уменьшить",
+    zoomIn: "Увеличить",
+    zoomLevel: "Масштаб: {{value}}",
+    zoomHint: "Прокрутка — перемещение · Ctrl+прокрутка — масштаб",
+    actualSize: "Исходный размер (100%)",
+    fitAll: "Показать всё",
+    fitSelection: "Показать выбранное",
+  },
+  sessionCanvas: sessionCanvas["ru"],
+  heartbeats: heartbeatSettings["ru"],
   paneFind: {
     connectionFailure:
       "Не удалось выполнить поиск в чате. Проверьте подключение к хосту и повторите попытку.",
@@ -358,9 +371,15 @@ export const ru: TranslationResources = {
       copyMessage: "Копировать сообщение",
       forkMenu: "Форкнуть чат отсюда",
       turnStats: "Статистика ответа",
+      forkImplementationNative: "Нативный форк диалога",
+      forkImplementationCopiedContext: "Копирует историю чата",
       forkInNewTab: "Создать форк в новой вкладке",
       forkInNewWorkspace: "Создать форк в новом рабочем пространстве",
       forkUnavailable: "Обновите хост, чтобы использовать эту функцию.",
+      forkNativeUnavailable:
+        "Обновите клиент Paseo и хост, чтобы создавать нативные форки диалогов Codex.",
+      forkWaitForTurn: "Дождитесь завершения текущего хода перед созданием форка.",
+      forkSameHost: "Нативный форк Codex должен оставаться на исходном хосте.",
       forkMissingWorkspace: "Этот агент не связан с рабочим пространством.",
       forkFailed: "Не удалось создать форк чата",
       openFile: "Открыть файл",
@@ -461,6 +480,8 @@ export const ru: TranslationResources = {
       all: "Все",
     },
     status: {
+      importCopy: en.importSession.status.importCopy,
+      retryImport: en.importSession.status.retryImport,
       connectHost: "Подключитесь к хосту, чтобы импортировать сессии",
       updateHost: "Обновите хост, чтобы импортировать сессии.",
       noProviders: "Нет включённых провайдеров с поддержкой импорта.",
@@ -578,6 +599,7 @@ export const ru: TranslationResources = {
       },
       errors: {
         failedToListDirectory: "Не удалось получить содержимое каталога",
+        outsideWorkspace: "Этот файл находится вне дерева файлов рабочего пространства.",
         createFailed: "Не удалось создать элемент",
         renameFailed: "Не удалось переименовать элемент",
         duplicateFailed: "Не удалось создать копию элемента",
@@ -719,7 +741,10 @@ export const ru: TranslationResources = {
         copyAgentId: "Скопировать идентификатор агента",
         copyTerminalId: "Скопировать идентификатор терминала",
         copyFilePath: "Скопировать путь к файлу",
+        revealInExplorer: "Показать в проводнике файлов",
         rename: "Переименовать",
+        moveToStart: "Переместить в начало",
+        moveToEnd: "Переместить в конец",
         closeAbove: "Закрыть вкладки выше",
         closeBelow: "Закрыть вкладки ниже",
         closeLeft: "Закрыть вкладки слева",
@@ -1621,6 +1646,7 @@ export const ru: TranslationResources = {
         idle: "Статус обновления ещё не проверен.",
       },
       installError: "Не удалось установить обновление настольного приложения.",
+      official: { switchFailed: "Unable to switch to the official Paseo build." },
       callout: {
         downloadingTitle: "Загрузка обновления",
         installingTitle: "Установка обновления",
@@ -2181,6 +2207,7 @@ export const ru: TranslationResources = {
       parentAgent: "Родительский агент",
       openParent: "Открыть родителя",
     },
+    executionUnknown: "Состояние выполнения неизвестно",
     title: "Субагенты",
     pillLabelOne: "1 субагент",
     pillLabelMany: "Субагентов: {{count}}",
@@ -2436,6 +2463,7 @@ export const ru: TranslationResources = {
     },
   },
   settings: {
+    skillRepos: en.settings.skillRepos,
     title: "Настройки",
     loading: "Загрузка настроек...",
     groups: {
@@ -2472,6 +2500,7 @@ export const ru: TranslationResources = {
       permissions: "Разрешения",
       diagnostics: "Диагностика",
       about: "О приложении",
+      skillRepositories: en.settings.sections.skillRepositories,
     },
     clientHosts: {
       title: "Сохранённые хосты",
@@ -2677,22 +2706,8 @@ export const ru: TranslationResources = {
       },
       defaultSend: {
         label: "Отправка по умолчанию",
-        descriptions: {
-          interrupt:
-            "Когда агент работает, Enter прерывает его работу, а Command/Ctrl+Enter ставит сообщение в очередь.",
-          steer:
-            "Когда агент работает, Enter дополняет текущий ответ новым указанием, а Command/Ctrl+Enter ставит сообщение в очередь.",
-          queue:
-            "Когда агент работает, Enter ставит сообщение в очередь, а Command/Ctrl+Enter отправляет его.",
-        },
-        commandEnterDescriptions: {
-          interrupt:
-            "Когда агент работает, {{modifier}}+Enter прерывает его работу, а Enter вставляет новую строку.",
-          steer:
-            "Когда агент работает, {{modifier}}+Enter дополняет текущий ответ новым указанием, а Enter вставляет новую строку.",
-          queue:
-            "Когда агент работает, {{modifier}}+Enter ставит сообщение в очередь, а Enter вставляет новую строку.",
-        },
+        descriptions: en.settings.general.defaultSend.descriptions,
+        commandEnterDescriptions: en.settings.general.defaultSend.commandEnterDescriptions,
         options: {
           interrupt: "Прерывать",
           steer: "Направить",
@@ -2803,6 +2818,14 @@ export const ru: TranslationResources = {
       },
       updates: {
         label: "Обновления приложения",
+        forkLabel: "Fork updates",
+        android: {
+          available: "Signed APK {{version}} is available.",
+          latest: "This device is up to date at {{version}}.",
+          unavailable: "Fork APK release status is unavailable.",
+          checkFailed: "Unable to check the fork APK release.",
+          download: "Download APK",
+        },
         readyToInstall: "Версия {{version}} готова к установке",
         downloadTitle: "Загрузить обновление настольного приложения",
         downloadMessage: "Это загрузит и установит обновление Paseo на этом компьютере.",
@@ -2820,6 +2843,22 @@ export const ru: TranslationResources = {
         checking: "Проверка...",
         alertTitle: "Ошибка",
         alertMessage: "Не удалось открыть диалог подтверждения обновления.",
+        official: {
+          label: "Official Paseo",
+          checking: "Checking official releases...",
+          newerAvailable:
+            "This fork is based on {{baseVersion}}; official {{latestVersion}} is available.",
+          latest: "This fork is based on the latest official release, {{version}}.",
+          unavailable: "Official release status is unavailable.",
+          check: "Check official",
+          viewRelease: "View release",
+          switchTo: "Switch to {{version}}",
+          switching: "Switching...",
+          switchTitle: "Switch to official Paseo?",
+          switchMessage:
+            "This will stop running agents and terminal sessions, then replace this fork with the official build. Returning to the fork requires manually installing it from HamiltonHuaji/paseo Releases.",
+          switchConfirm: "Switch to official",
+        },
       },
     },
     appearance: {
@@ -2836,6 +2875,11 @@ export const ru: TranslationResources = {
           pureBlack: "Абсолютно чёрная",
           auto: "Системная",
         },
+      },
+      workspaceTabs: {
+        title: "Вкладки рабочей области",
+        description: "Слева на широких панелях; сверху на узких",
+        options: { top: "Сверху", left: "Слева" },
       },
       detailLevel: {
         title: "Уровень детализации",
@@ -3306,6 +3350,18 @@ export const ru: TranslationResources = {
           confirmMessage:
             "Демон будет обновлён до последней версии и перезапущен. Работа агентов будет ненадолго прервана.",
           updating: "Обновление...",
+          clientDownloadHint:
+            "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
+          managedHint:
+            "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          phaseUploading: "Sending package",
+          phaseVerifying: "Checking package",
+          clientDownloading: "Downloading on this computer",
+          cancelling: "Stopping update process…",
+          cancelled: "Update cancelled. You can retry.",
+          downloadOnHost: "Download on host",
+          downloadOnClient: "Download on this computer",
+          resumeUpload: "Resume upload",
           phaseStarting: "Подготовка обновления...",
           phaseDownloading: "Загрузка пакетов...",
           phaseInstalling: "Установка...",

@@ -50,7 +50,7 @@ export interface HostAppearance {
   badgeDisplay: HostBadgeDisplay | null;
 }
 
-const StoredHostAppearanceSchema = z.strictObject({
+const StoredHostAppearanceSchema = z.object({
   color: z.enum(["none", ...IDENTITY_COLOR_NAMES]),
   // Optional loose string on disk so untouched hosts stay readable after a downgrade and an icon
   // added by a newer build survives read/write instead of being dropped or overwritten.

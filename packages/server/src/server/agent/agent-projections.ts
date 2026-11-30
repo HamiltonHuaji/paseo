@@ -75,6 +75,18 @@ export function resolveEffectiveThinkingOptionId(options: {
   return normalizeThinkingOptionId(options.configuredThinkingOptionId);
 }
 
+function collectProviderSessionIds(
+  agent: ManagedAgent,
+  persistence: ManagedAgent["persistence"],
+): string[] {
+  return Array.from(
+    new Set([
+      ...(agent.providerSessionIds ?? []),
+      ...(persistence?.sessionId ? [persistence.sessionId] : []),
+    ]),
+  );
+}
+
 export function toStoredAgentRecord(
   agent: ManagedAgent,
   options?: ProjectionOptions,
@@ -93,6 +105,10 @@ export function toStoredAgentRecord(
     updatedAt: agent.updatedAt.toISOString(),
     lastActivityAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt ? agent.lastUserMessageAt.toISOString() : null,
+    lastAssistantMessageAt: agent.lastAssistantMessageAt?.toISOString() ?? null,
+    forkedFrom: agent.forkedFrom,
+    sessionLineage: agent.sessionLineage,
+    providerSessionIds: collectProviderSessionIds(agent, persistence),
     title: options?.title ?? null,
     labels: agent.labels,
     metadata: agent.metadata,
@@ -102,6 +118,8 @@ export function toStoredAgentRecord(
     launchEnv: agent.launchEnv ? { ...agent.launchEnv } : undefined,
     runtimeInfo,
     controls: normalizeControls(agent.controls),
+    availableModes: cloneAvailableModes(agent.availableModes),
+    capabilities: cloneCapabilities(agent.capabilities),
     persistence,
     ...projectSessionMetrics(agent.sessionMetrics),
     lastError: agent.lastError ?? undefined,
@@ -145,6 +163,9 @@ export function toAgentPayload(
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt ? agent.lastUserMessageAt.toISOString() : null,
+    lastAssistantMessageAt: agent.lastAssistantMessageAt?.toISOString() ?? null,
+    forkedFrom: agent.forkedFrom,
+    sessionLineage: agent.sessionLineage,
     status: agent.lifecycle,
     activeTurn: agent.activeTurnId
       ? {
@@ -270,12 +291,7 @@ function visibleStoredBackgroundWork(
   return record.internal || record.archivedAt ? undefined : summary;
 }
 
-export function buildStoredAgentPayload(
-  record: StoredAgentRecord,
-  validProviders: Iterable<AgentProvider>,
-  effectiveOptionsFor: EffectiveOptionsResolver,
-  backgroundWork?: AgentSnapshotPayload["backgroundWork"],
-): AgentSnapshotPayload {
+function projectStoredControls(record: StoredAgentRecord) {
   const defaultCapabilities = {
     supportsStreaming: false,
     supportsSessionPersistence: true,
@@ -288,6 +304,19 @@ export function buildStoredAgentPayload(
     supportsRewindBoth: false,
   } as const;
 
+  return {
+    capabilities: cloneCapabilities(record.capabilities ?? defaultCapabilities),
+    currentModeId: record.lastModeId ?? null,
+    availableModes: cloneAvailableModes(record.availableModes ?? []),
+  };
+}
+
+export function buildStoredAgentPayload(
+  record: StoredAgentRecord,
+  validProviders: Iterable<AgentProvider>,
+  effectiveOptionsFor: EffectiveOptionsResolver,
+  backgroundWork?: AgentSnapshotPayload["backgroundWork"],
+): AgentSnapshotPayload {
   const createdAt = new Date(record.createdAt);
   const updatedAt = new Date(resolveStoredAgentUpdatedAt(record));
   const lastUserMessageAt = record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null;
@@ -314,11 +343,14 @@ export function buildStoredAgentPayload(
     createdAt: createdAt.toISOString(),
     updatedAt: updatedAt.toISOString(),
     lastUserMessageAt: lastUserMessageAt ? lastUserMessageAt.toISOString() : null,
+    ...projectStoredConversation(record),
+    forkedFrom: record.forkedFrom,
+    sessionLineage: record.sessionLineage,
     status: record.lastStatus,
     backgroundWork: visibleStoredBackgroundWork(record, backgroundWork),
-    capabilities: defaultCapabilities,
+    capabilities: projectStoredControls(record).capabilities,
     currentModeId: record.lastModeId ?? null,
-    availableModes: [],
+    availableModes: projectStoredControls(record).availableModes,
     ...optionControls,
     pendingPermissions: [],
     persistence,
@@ -351,6 +383,9 @@ export function toAgentListItemPayload(agent: AgentSnapshotPayload): AgentListIt
     createdAt: agent.createdAt,
     updatedAt: agent.updatedAt,
     lastUserMessageAt: agent.lastUserMessageAt,
+    lastAssistantMessageAt: agent.lastAssistantMessageAt,
+    forkedFrom: agent.forkedFrom,
+    sessionLineage: agent.sessionLineage,
     archivedAt: agent.archivedAt ?? null,
     requiresAttention: agent.requiresAttention ?? false,
     attentionReason: agent.attentionReason ?? null,
@@ -658,4 +693,8 @@ function sanitizeRuntimeInfo(
     sanitized.extra = extra;
   }
   return sanitized;
+}
+
+function projectStoredConversation(record: StoredAgentRecord) {
+  return { lastAssistantMessageAt: record.lastAssistantMessageAt ?? null };
 }

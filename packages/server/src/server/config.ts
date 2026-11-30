@@ -39,6 +39,7 @@ export { getMainListenAddress } from "./listeners.js";
 const DEFAULT_PORT = 6767;
 const DEFAULT_RELAY_ENDPOINT = "relay.paseo.sh:443";
 const DEFAULT_APP_BASE_URL = "https://app.paseo.sh";
+const DEFAULT_EXPERIMENT_VIEWER_LISTEN = "127.0.0.1:8765";
 const DEFAULT_TRUSTED_PROXIES = ["loopback"];
 
 interface ResolveBundledWebUiDistDirInput {
@@ -286,6 +287,18 @@ interface ResolvedRelay {
 interface ResolvedServiceProxy {
   publicBaseUrl: string | null;
   standaloneListen: string | null;
+}
+
+function resolveExperimentViewerConfig(
+  env: NodeJS.ProcessEnv,
+  persisted: PersistedConfig,
+): NonNullable<PaseoDaemonConfig["experimentViewer"]> {
+  return {
+    listen:
+      nonEmptyEnv(env.PASEO_EXPERIMENT_VIEWER_LISTEN) ??
+      persisted.daemon?.experimentViewer?.listen ??
+      DEFAULT_EXPERIMENT_VIEWER_LISTEN,
+  };
 }
 
 function resolveTlsFromEnv(
@@ -621,6 +634,7 @@ export function resolveConfigFromPersisted(
     cliRelayUseTls: cli?.relayUseTls,
     enabledFallback: relayEnabledFallback,
   });
+  const experimentViewer = resolveExperimentViewerConfig(env, persisted);
   const { openai, speech } = resolveSpeechConfig({ paseoHome, env, persisted });
   const voiceLlm = resolveVoiceLlmConfig(env, persisted);
   return {
@@ -643,6 +657,7 @@ export function resolveConfigFromPersisted(
     relayPublicUseTls: relay.publicUseTls,
     serviceProxy: resolveServiceProxyConfig(env, persisted),
     webUi: resolveWebUiConfig(paseoHome, env, cli, persisted),
+    experimentViewer,
     auth: resolveAuthConfig(env, persisted),
     openai,
     speech,
@@ -796,6 +811,9 @@ function resolveServiceAndWebUiOverridePaths(
   }
   if (env.PASEO_SERVICE_PROXY_PUBLIC_BASE_URL !== undefined || serviceProxyEnabled === false) {
     paths.push("daemon.serviceProxy.publicBaseUrl");
+  }
+  if (env.PASEO_EXPERIMENT_VIEWER_LISTEN !== undefined) {
+    paths.push("daemon.experimentViewer.listen");
   }
 
   if (cli?.webUiEnabled !== undefined || parseBooleanEnv(env.PASEO_WEB_UI_ENABLED) !== undefined) {

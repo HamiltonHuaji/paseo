@@ -44,7 +44,10 @@ function KnownHostRoute() {
       <Stack.Screen name="workspace/[workspaceId]/index" />
       <Stack.Screen name="agent/[agentId]" options={AGENT_SCREEN_OPTIONS} />
       <Stack.Screen name="sessions" />
+      <Stack.Screen name="view/[...viewerPath]" />
       <Stack.Screen name="open-project" />
+      <Stack.Screen name="experiments/[projectId]" />
+      <Stack.Screen name="works/[projectId]" />
       <Stack.Screen name="settings" />
       <Stack.Screen name="plugin/[pluginId]/[surfaceId]" />
       <Stack.Screen name="plugin/[pluginId]/[contributionKind]/[contributionId]" />

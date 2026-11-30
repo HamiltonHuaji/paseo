@@ -57,6 +57,16 @@ export function derivePendingPermissionKey(
   return `${agentId}:${fallbackId}`;
 }
 
+function projectAgentRuntime(agent: Agent) {
+  return {
+    ...(agent.runtimeInfo ? { runtimeInfo: agent.runtimeInfo } : {}),
+    ...(agent.usageScopeKey ? { usageScopeKey: agent.usageScopeKey } : {}),
+    ...(agent.lastUsage ? { lastUsage: agent.lastUsage } : {}),
+    ...(agent.sessionMetrics ? { sessionMetrics: agent.sessionMetrics } : {}),
+    ...(agent.lastError ? { lastError: agent.lastError } : {}),
+  };
+}
+
 export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
   return {
     id: agent.id,
@@ -70,6 +80,9 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
+    lastAssistantMessageAt: agent.lastAssistantMessageAt?.toISOString() ?? null,
+    forkedFrom: agent.forkedFrom,
+    sessionLineage: agent.sessionLineage,
     status: agent.status,
     backgroundWork: agent.backgroundWork,
     ...projectActiveTurn(agent),
@@ -78,11 +91,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     availableModes: agent.availableModes,
     pendingPermissions: agent.pendingPermissions,
     persistence: agent.persistence,
-    ...(agent.runtimeInfo ? { runtimeInfo: agent.runtimeInfo } : {}),
-    ...(agent.usageScopeKey ? { usageScopeKey: agent.usageScopeKey } : {}),
-    ...(agent.lastUsage ? { lastUsage: agent.lastUsage } : {}),
-    ...(agent.sessionMetrics ? { sessionMetrics: agent.sessionMetrics } : {}),
-    ...(agent.lastError ? { lastError: agent.lastError } : {}),
+    ...projectAgentRuntime(agent),
     title: agent.title,
     labels: agent.labels,
     ...(agent.metadata ? { metadata: agent.metadata } : {}),
@@ -91,6 +100,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
     ...(agent.background ? { background: true } : {}),
+    ...(agent.experimentTouches ? { experimentTouches: agent.experimentTouches } : {}),
   };
 }
 
@@ -121,6 +131,11 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     createdAt,
     updatedAt,
     lastUserMessageAt,
+    lastAssistantMessageAt: snapshot.lastAssistantMessageAt
+      ? new Date(snapshot.lastAssistantMessageAt)
+      : null,
+    forkedFrom: snapshot.forkedFrom,
+    sessionLineage: snapshot.sessionLineage,
     lastActivityAt: updatedAt,
     capabilities: snapshot.capabilities,
     currentModeId: snapshot.currentModeId,
@@ -147,5 +162,6 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     parentAgentId,
     labels: snapshot.labels,
     metadata: snapshot.metadata,
+    experimentTouches: snapshot.experimentTouches,
   };
 }

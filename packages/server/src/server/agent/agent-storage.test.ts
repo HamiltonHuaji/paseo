@@ -1,15 +1,23 @@
 import { describe, expect, test, beforeEach, afterEach } from "vitest";
+
 import os from "node:os";
+
 import path from "node:path";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { promises as fs } from "node:fs";
+
+import { promises as fs, mkdtempSync, rmSync, existsSync, readdirSync } from "node:fs";
+
 import { Session as InspectorSession } from "node:inspector/promises";
+
 import type { HeapProfiler } from "node:inspector";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+
 import { AgentStorage } from "./agent-storage.js";
+
 import { buildConfigOverrides, buildSessionConfig } from "../persistence-hooks.js";
+
 import type { ManagedAgent } from "./agent-manager.js";
+
 import type {
   AgentPermissionRequest,
   AgentProvider,
@@ -105,6 +113,8 @@ function createManagedAgent(overrides: ManagedAgentOverrides = {}): ManagedAgent
     session: core.session,
     capabilities: overrides.capabilities ?? buildDefaultCapabilities(),
     config: core.config,
+    controls: overrides.controls,
+    effectiveOptions: overrides.effectiveOptions ?? core.config.providerOptions ?? {},
     lifecycle: core.lifecycle,
     createdAt: overrides.createdAt ?? core.now,
     updatedAt: overrides.updatedAt ?? core.now,
@@ -142,8 +152,11 @@ function findRecordFile(baseDir: string, agentId: string): string {
 
 describe("AgentStorage", () => {
   let tmpDir: string;
+
   let storagePath: string;
+
   let storage: AgentStorage;
+
   const logger = createTestLogger();
 
   beforeEach(() => {
@@ -762,4 +775,115 @@ describe("AgentStorage", () => {
     const after = await afterReload.listAll();
     expect(after.some((r) => r.id === agentId)).toBe(false);
   });
+
+  test("cold stored snapshots retain controls and selections before the agent runs again", async () => {
+    const agent = createManagedAgent({
+      id: "dormant-controls",
+      provider: "codex",
+      currentModeId: "full-access",
+      availableModes: [
+        { id: "auto", label: "Default Permissions" },
+        { id: "full-access", label: "Full Access" },
+      ],
+      capabilities: { ...buildDefaultCapabilities(), supportsNativeConversationFork: true },
+      config: { providerOptions: { service_tier: "priority", plan_mode: false } },
+      controls: [
+        {
+          type: "select",
+          key: "service_tier",
+          label: "Speed",
+          defaultValue: "default",
+          choices: [
+            { value: "default", label: "Normal" },
+            { value: "priority", label: "Fast" },
+          ],
+        },
+        { type: "toggle", key: "plan_mode", label: "Plan" },
+      ],
+    });
+    await storage.applySnapshot(agent);
+
+    const reloaded = new AgentStorage(storagePath, logger);
+    const record = (await reloaded.get(agent.id))!;
+    const cold = buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {});
+    const live = toAgentPayload(agent);
+    expect(live.features?.map((feature) => feature.id)).toEqual(["service_tier", "plan_mode"]);
+    expect(cold).toMatchObject({
+      features: live.features,
+      availableModes: live.availableModes,
+      capabilities: live.capabilities,
+      currentModeId: live.currentModeId,
+      model: live.model,
+    });
+
+    // Existing releases already wrote features, but not modes or capabilities.
+    const { availableModes: _modes, capabilities: _capabilities, ...legacy } = record;
+    expect(
+      buildStoredAgentPayload(legacy, ["codex"], (_provider, own) => own ?? {}).features,
+    ).toEqual(live.features);
+  });
+
+  test.each(["project".repeat(8), "中文项目".repeat(8)])(
+    "persists distinct long project paths across reload, update and delete: %s",
+    async (segment) => {
+      const commonParent = path.join(tmpDir, segment, segment, segment, segment, segment);
+      const projects = [path.join(commonParent, "项目甲"), path.join(commonParent, "项目乙")];
+      for (const [index, cwd] of projects.entries()) {
+        await fs.mkdir(cwd, { recursive: true });
+        await storage.applySnapshot(
+          createManagedAgent({
+            id: `long-project-${index}`,
+            workspaceId: `workspace-${index}`,
+            cwd,
+            provider: "codex",
+            persistence: { provider: "codex", sessionId: `native-${index}` },
+          }),
+        );
+      }
+      const directories = await fs.readdir(storagePath);
+      expect(directories).toHaveLength(2);
+      expect(directories.every((directory) => Buffer.byteLength(directory, "utf8") <= 255)).toBe(
+        true,
+      );
+
+      const reloaded = new AgentStorage(storagePath, logger);
+      for (const [index, cwd] of projects.entries()) {
+        await expect(reloaded.listByWorkspace(`workspace-${index}`)).resolves.toMatchObject([
+          { id: `long-project-${index}`, cwd, persistence: { sessionId: `native-${index}` } },
+        ]);
+      }
+      await reloaded.setTitle("long-project-0", "更新甲");
+      const updated = new AgentStorage(storagePath, logger);
+      await expect(updated.get("long-project-0")).resolves.toMatchObject({
+        cwd: projects[0],
+        title: "更新甲",
+      });
+      await expect(updated.get("long-project-1")).resolves.toMatchObject({ cwd: projects[1] });
+      expect((await updated.get("long-project-1"))?.title).not.toBe("更新甲");
+      await updated.remove("long-project-0");
+      const afterDelete = new AgentStorage(storagePath, logger);
+      await expect(afterDelete.listAll()).resolves.toMatchObject([
+        { id: "long-project-1", cwd: projects[1] },
+      ]);
+      await afterDelete.setTitle("long-project-1", "更新乙");
+      await afterDelete.remove("long-project-1");
+      await expect(new AgentStorage(storagePath, logger).listAll()).resolves.toEqual([]);
+    },
+  );
+
+  test("keeps existing legal non-ASCII project paths readable and writable", async () => {
+    await storage.applySnapshot(
+      createManagedAgent({ id: "legacy-path", cwd: "/tmp/原有项目", provider: "codex" }),
+    );
+    const existingPath = path.join(storagePath, "tmp-原有项目", "legacy-path.json");
+    await expect(fs.readFile(existingPath, "utf8")).resolves.toContain("原有项目");
+    const reloaded = new AgentStorage(storagePath, logger);
+    await reloaded.setTitle("legacy-path", "仍可更新");
+    expect(JSON.parse(await fs.readFile(existingPath, "utf8")).title).toBe("仍可更新");
+    await reloaded.remove("legacy-path");
+    await expect(fs.access(existingPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(new AgentStorage(storagePath, logger).listAll()).resolves.toEqual([]);
+  });
 });
+
+import { buildStoredAgentPayload, toAgentPayload } from "./agent-projections.js";

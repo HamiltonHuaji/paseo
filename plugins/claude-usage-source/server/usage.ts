@@ -1,3 +1,4 @@
+import { providerFetch, providerNetworkKey } from "@getpaseo/plugin/server/provider-network";
 import { discoverOmp, piAuthPath, readHarness, type StoreLookup } from "./stores.js";
 import type { UsageInput } from "../shared/input.js";
 import { execFile } from "node:child_process";
@@ -371,7 +372,7 @@ async function keychainCredentialRecord(
 export async function discover(
   scope: UsageScope,
   lookup: ClaudeCredentialLookup = {},
-  fetchApi: typeof fetch = fetch,
+  fetchApi: typeof fetch = providerFetch,
 ): Promise<UsageAccount[]> {
   if (scope.kind === "session")
     lookup = {
@@ -523,7 +524,7 @@ function extraUsageBalances(extraUsage: ClaudeUsageResponse["extra_usage"]) {
 
 export async function fetchUsage(
   input: UsageInput,
-  fetchApi: typeof fetch = fetch,
+  fetchApi: typeof fetch = providerFetch,
   credentialLookup: ClaudeCredentialLookup = {},
 ): Promise<UsageReport> {
   /**
@@ -558,7 +559,7 @@ export async function fetchUsage(
     for (const [key, until] of rateLimitedUntil) {
       if (until <= now) rateLimitedUntil.delete(key);
     }
-    const tokenKey = hashAccountKey(token);
+    const tokenKey = hashAccountKey(token + providerNetworkKey());
     const limitedUntil = rateLimitedUntil.get(tokenKey);
     if (limitedUntil !== undefined && limitedUntil > now)
       throw rateLimitedError(limitedUntil - now);
@@ -678,7 +679,7 @@ async function verifyLoginAccount(
   pruneProfileCache(now());
   const profile = accountKey
     ? await readProfile(token, fetchApi, now)
-    : await profileCache.get(hashAccountKey(token))?.result;
+    : await profileCache.get(hashAccountKey(token + providerNetworkKey()))?.result;
   if (profile && "status" in profile) return profile.status;
   if (accountKey && profile?.key !== accountKey)
     throw new Error(
@@ -697,7 +698,7 @@ async function readProfile(
   fetchApi: typeof fetch,
   now: () => number,
 ): Promise<ClaudeIdentity> {
-  const tokenHash = hashAccountKey(token);
+  const tokenHash = hashAccountKey(token + providerNetworkKey());
   pruneProfileCache(now());
   const pending = profileCache.get(tokenHash);
   if (pending) return pending.result;

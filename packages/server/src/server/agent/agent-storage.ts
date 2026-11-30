@@ -1,4 +1,6 @@
+import { mergePersistedRecord } from "../persisted-record.js";
 import { promises as fs, type Dirent } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
 import type { Logger } from "pino";
@@ -9,6 +11,9 @@ import {
   AgentFeatureSchema,
   AgentMetricSchema,
   AgentOptionControlSchema,
+  AgentForkOriginSchema,
+  AgentSessionLineageSchema,
+  AgentSnapshotPayloadSchema,
   AgentStatusSchema,
 } from "../messages.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
@@ -60,6 +65,10 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   updatedAt: z.string(),
   lastActivityAt: z.string().optional(),
   lastUserMessageAt: z.string().nullable().optional(),
+  lastAssistantMessageAt: z.string().nullable().optional(),
+  forkedFrom: AgentForkOriginSchema.optional(),
+  sessionLineage: z.array(AgentSessionLineageSchema).optional(),
+  providerSessionIds: z.array(z.string()).optional(),
   title: z.string().nullable().optional(),
   labels: z.record(z.string(), z.string()).default({}),
   metadata: z.record(z.string(), z.custom<JsonValue>()).default({}),
@@ -81,6 +90,8 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   controls: z.array(AgentOptionControlSchema).optional(),
   // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. Read-only; becomes controls.
   features: z.array(AgentFeatureSchema).optional(),
+  availableModes: AgentSnapshotPayloadSchema.shape.availableModes.optional(),
+  capabilities: AgentSnapshotPayloadSchema.shape.capabilities.optional(),
   persistence: PERSISTENCE_HANDLE_SCHEMA,
   sessionMetrics: z.array(AgentMetricSchema).optional(),
   lastError: z.string().nullable().optional(),
@@ -91,6 +102,15 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   background: z.boolean().optional(),
   archivedAt: z.string().nullable().optional(),
   owner: AgentOwnerSchema.optional(),
+  experimentTouches: z
+    .array(
+      z.object({
+        experiment: z.string(),
+        attempt: z.string().nullable(),
+        lastTouchedAt: z.string(),
+      }),
+    )
+    .optional(),
 });
 
 export type SerializableAgentConfig = Pick<
@@ -130,6 +150,7 @@ export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
 
 export class AgentStorage {
   private cache: Map<string, StoredAgentRecord> = new Map();
+  private rawRecords = new Map<string, unknown>();
   private pathById: Map<string, string> = new Map();
   private pathsById: Map<string, Set<string>> = new Map();
   private pendingWrites: Map<string, Promise<void>> = new Map();
@@ -301,6 +322,25 @@ export class AgentStorage {
     await this.queueRecordWrite(record);
   }
 
+  async touchExperiment(
+    agentId: string,
+    experiment: string,
+    attempt: string | null,
+  ): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(agentId, (existing) => {
+      if (!existing) throw new Error(`Agent ${agentId} not found`);
+      const touch = { experiment, attempt, lastTouchedAt: new Date().toISOString() };
+      return {
+        ...existing,
+        experimentTouches: [
+          ...(existing.experimentTouches ?? []).filter((item) => item.experiment !== experiment),
+          touch,
+        ],
+      };
+    });
+  }
+
   private queueRecordWrite(record: StoredAgentRecord): Promise<void> {
     return this.queueRecordMutation(record.id, () => record);
   }
@@ -335,18 +375,35 @@ export class AgentStorage {
     const nextPath = this.buildRecordPath(record);
     const previousPath = this.pathById.get(agentId);
 
-    await writeJsonFileAtomic(nextPath, record);
+    let previous = this.cache.get(agentId);
+    let raw = this.rawRecords.get(agentId);
+    if (!previous) {
+      // A skipped/unreadable file is not permission to replace it with a new
+      // record at the same path.
+      try {
+        raw = JSON.parse(await fs.readFile(nextPath, "utf8"));
+        previous = parseStoredAgentRecord(raw);
+        if (previous.id !== agentId) throw new Error(`Agent record ID mismatch at ${nextPath}`);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    // Migrate known aliases before the lossless merge so removed options cannot
+    // reappear from stale legacy keys on the next read. Raw extension fields survive.
+    const migratedRaw = previous ? foldLegacyRecordFields(raw as RawStoredAgentRecord) : raw;
+    const value = previous ? mergePersistedRecord(migratedRaw, previous, record) : record;
+    await writeJsonFileAtomic(nextPath, value);
     this.addIndexedPath(agentId, nextPath);
 
     if (previousPath && previousPath !== nextPath) {
       try {
         // Compare the entries after the atomic replacement. On a case-insensitive
         // volume both spellings can now address the file we just wrote.
-        const [previous, next] = await Promise.all([
+        const [previousStat, nextStat] = await Promise.all([
           fs.lstat(previousPath, { bigint: true }),
           fs.lstat(nextPath, { bigint: true }),
         ]);
-        if (previous.dev !== next.dev || previous.ino !== next.ino) {
+        if (previousStat.dev !== nextStat.dev || previousStat.ino !== nextStat.ino) {
           await fs.unlink(previousPath);
         }
       } catch {
@@ -356,6 +413,7 @@ export class AgentStorage {
     }
 
     this.cache.set(agentId, record);
+    this.rawRecords.set(agentId, value);
     this.indexOwner(record);
     this.pathById.set(agentId, nextPath);
   }
@@ -394,6 +452,7 @@ export class AgentStorage {
       this.refreshPromptTime(workspaceId);
     }
     this.cache.delete(agentId);
+    this.rawRecords.delete(agentId);
     this.removeOwnerIndex(agentId);
     this.pathById.delete(agentId);
     this.pathsById.delete(agentId);
@@ -425,6 +484,9 @@ export class AgentStorage {
       if (existing?.background) record.background = true;
       record.resumeOnStartup =
         existing?.resumeOnStartup && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
+      if (existing?.experimentTouches !== undefined) {
+        record.experimentTouches = existing.experimentTouches;
+      }
       return record;
     });
   }
@@ -459,6 +521,7 @@ export class AgentStorage {
 
   private async doLoad(): Promise<void> {
     this.cache.clear();
+    this.rawRecords.clear();
     this.pathById.clear();
     this.pathsById.clear();
     this.daemonAgentIdsByExecution.clear();
@@ -512,26 +575,29 @@ export class AgentStorage {
     const allFilePaths = [...rootRecordPaths, ...projectFileLists.flat()];
     const loaded = await Promise.all(
       allFilePaths.map(async (filePath) => {
-        const record = await this.readRecordFile(filePath);
-        return record ? { record, filePath } : null;
+        const entry = await this.readRecordFile(filePath);
+        return entry ? { record: entry.record, value: entry.value, filePath } : null;
       }),
     );
 
     for (const item of loaded) {
       if (!item) continue;
-      const { record, filePath } = item;
+      const { record, value, filePath } = item;
       this.cache.set(record.id, record);
+      this.rawRecords.set(record.id, value);
       this.indexOwner(record);
       this.pathById.set(record.id, filePath);
       this.addIndexedPath(record.id, filePath);
     }
   }
 
-  private async readRecordFile(filePath: string): Promise<StoredAgentRecord | null> {
+  private async readRecordFile(
+    filePath: string,
+  ): Promise<{ record: StoredAgentRecord; value: unknown } | null> {
     try {
       const content = await fs.readFile(filePath, "utf8");
       const parsed = JSON.parse(content);
-      return parseStoredAgentRecord(parsed);
+      return { record: parseStoredAgentRecord(parsed), value: parsed };
     } catch (error) {
       this.logger.error({ err: error, filePath }, "Skipping invalid agent record");
       return null;
@@ -595,8 +661,13 @@ function projectDirNameFromCwd(cwd: string): string {
   // Sanitize root: strip colons and separators, keep letters (e.g. "C:\" → "C", "\\server\share\" → "server-share")
   const sanitizedRoot = root.replace(/[:\\/]+/g, "-").replace(/^-+|-+$/g, "");
   const prefix = sanitizedRoot ? sanitizedRoot + "-" : "";
-  if (!withoutRoot) {
-    return sanitizedRoot || "root";
-  }
-  return prefix + withoutRoot.replace(/[\\/]+/g, "-");
+  const legacyName = withoutRoot
+    ? prefix + withoutRoot.replace(/[\\/]+/g, "-")
+    : sanitizedRoot || "root";
+  // Flattening a valid multi-component cwd can exceed a filesystem's 255-byte
+  // component limit. Keep existing names that fit; hash the entire cwd for
+  // oversized names so projects sharing a long prefix remain separate.
+  return Buffer.byteLength(legacyName, "utf8") <= 255
+    ? legacyName
+    : `project-${createHash("sha256").update(cwd).digest("hex")}`;
 }

@@ -1151,6 +1151,8 @@ test("advertises client capabilities in hello", async () => {
       workspace_setup_observation: true,
       hello_rejection: true,
       background_agents: true,
+      agent_conversation_fork: true,
+      viewer_http_proxy: true,
       browser_host: {
         supportedCommands: ["list_tabs"],
         hostKind: "desktop app",
@@ -1895,7 +1897,7 @@ test.each([undefined, false, true])(
         ...request,
         limit: 40,
         projection: "projected",
-        ...(wholeTurnTimeline === true ? { wholeTurns: true } : {}),
+        wholeTurns: true,
       });
       transport.triggerMessage(
         wrapSessionMessage({
@@ -1967,7 +1969,7 @@ test("honors explicit fetchAgentTimeline timeout below the session RPC default",
     requestId: "req-timeline-1",
     agentId: "agent-1",
     direction: "tail",
-    limit: 0,
+    limit: 200,
     projection: "projected",
   });
 
@@ -3957,6 +3959,64 @@ test("readFile hides legacy base64 behind bytes", async () => {
     modifiedAt: "2026-05-02T00:00:00.000Z",
   });
   expect(new TextDecoder().decode(result.bytes)).toBe("hello");
+});
+
+test("Viewer HTTP uses the shared fork frame namespace", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "viewer-framing",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen({
+    features: {
+      viewerHttpProxy: true,
+      viewerHttpFlowControl: true,
+    },
+  });
+  await connected;
+  const pending = client.fetchViewerHttp({
+    method: "GET",
+    path: "/view/report.html",
+    headers: {},
+  });
+  const requestId = String(parseSentFrame(mock.sent[0]).requestId);
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "viewer.http.fetch.response",
+      payload: { requestId, status: 200, headers: { "content-type": "text/html" } },
+    }),
+  );
+  const { stream } = await pending;
+  const body: number[] = [];
+  let ended = false;
+  stream.setHandlers({
+    onData(bytes) {
+      body.push(...bytes);
+      stream.consumed(bytes.length);
+    },
+    onEnd() {
+      ended = true;
+    },
+    onReset() {
+      throw new Error("Unexpected Viewer reset");
+    },
+  });
+  const id = new TextEncoder().encode(requestId);
+  const wire = (opcode: number, bytes: number[] = []) =>
+    new Uint8Array([opcode, id.length, ...id, ...bytes]);
+  // Literal bytes independent of the encoder.
+  mock.triggerMessage(wire(0x60, [97, 98, 99]));
+  mock.triggerMessage(wire(0x61));
+  await stream.whenClosed();
+  expect(body).toEqual([97, 98, 99]);
+  expect(ended).toBe(true);
+  const credits = mock.sent.filter((frame) => typeof frame !== "string").map(assertUint8Array);
+  expect(credits).toHaveLength(2);
+  expect(credits.every((frame) => frame[0] === 0x65)).toBe(true);
 });
 
 test("readFile resolves from binary file frames when the daemon supports them", async () => {
@@ -6549,6 +6609,7 @@ test("fetches scoped recent provider sessions", async () => {
     since: "2026-04-30T00:00:00.000Z",
     limit: 25,
     query: "invoice",
+    cursor: "source-cursor",
   });
 
   expect(mock.sent).toHaveLength(1);
@@ -6571,6 +6632,7 @@ test("fetches scoped recent provider sessions", async () => {
     since: "2026-04-30T00:00:00.000Z",
     limit: 25,
     query: "invoice",
+    cursor: "source-cursor",
   });
 
   mock.triggerMessage(
@@ -6580,6 +6642,7 @@ test("fetches scoped recent provider sessions", async () => {
         type: "fetch_recent_provider_sessions_response",
         payload: {
           requestId: request.message.requestId,
+          pageInfo: { hasMore: true, endCursor: "next-cursor" },
           entries: [
             {
               providerId: "codex",
@@ -6599,6 +6662,7 @@ test("fetches scoped recent provider sessions", async () => {
 
   await expect(promise).resolves.toEqual({
     requestId: request.message.requestId,
+    pageInfo: { hasMore: true, endCursor: "next-cursor" },
     entries: [
       {
         providerId: "codex",
@@ -10584,4 +10648,107 @@ test("disposing a route before its deferred close does not reopen it on origin r
   await vi.advanceTimersByTimeAsync(0);
   expect(opened).not.toHaveBeenCalled();
   expect(closed).toHaveBeenCalledTimes(1);
+});
+
+test("TCP tunnels retain queued bytes before FIN and enforce receive credit", async () => {
+  const { DaemonTunnel } = await import("./daemon-tunnel.js");
+  const { decodeTunnelStreamFrame, encodeTunnelCredit, TUNNEL_WINDOW_BYTES, TunnelStreamOpcode } =
+    await import("@getpaseo/protocol/binary-frames/index");
+  const frames: NonNullable<ReturnType<typeof decodeTunnelStreamFrame>>[] = [];
+  const tunnel = new DaemonTunnel(
+    "queue",
+    (bytes) => frames.push(decodeTunnelStreamFrame(bytes)!),
+    () => {},
+  );
+  tunnel.setHandlers({});
+  const bytes = new Uint8Array(TUNNEL_WINDOW_BYTES * 3).fill(42);
+  tunnel.write(bytes);
+  tunnel.end();
+  expect(frames.some((frame) => frame.opcode === TunnelStreamOpcode.End)).toBe(false);
+  expect(tunnel.getState().queuedBytes).toBe(TUNNEL_WINDOW_BYTES * 2);
+  for (let window = 0; window < 2; window++) {
+    tunnel.handleFrame({
+      opcode: TunnelStreamOpcode.Window,
+      tunnelId: tunnel.id,
+      payload: encodeTunnelCredit(TUNNEL_WINDOW_BYTES),
+    });
+  }
+  expect(frames.at(-1)!.opcode).toBe(TunnelStreamOpcode.End);
+  expect(
+    frames
+      .filter((frame) => frame.opcode === TunnelStreamOpcode.Data)
+      .reduce((total, frame) => total + frame.payload.length, 0),
+  ).toBe(bytes.length);
+  expect(() => tunnel.write(new Uint8Array([1]))).toThrow("write after end");
+  tunnel.handleFrame({
+    opcode: TunnelStreamOpcode.End,
+    tunnelId: tunnel.id,
+    payload: new Uint8Array(),
+  });
+  await tunnel.whenClosed();
+  expect(tunnel.getState().terminationReason).toBe("complete");
+
+  let reset = false;
+  const consumer = new DaemonTunnel(
+    "consumer",
+    () => {},
+    () => {},
+  );
+  consumer.setHandlers({
+    onReset: () => {
+      reset = true;
+    },
+  });
+  consumer.handleFrame({
+    opcode: TunnelStreamOpcode.Data,
+    tunnelId: consumer.id,
+    payload: new Uint8Array(TUNNEL_WINDOW_BYTES),
+  });
+  consumer.handleFrame({
+    opcode: TunnelStreamOpcode.Data,
+    tunnelId: consumer.id,
+    payload: new Uint8Array([1]),
+  });
+  expect(reset).toBe(true);
+  expect(consumer.getState().terminationReason).toBe("receive_window_exceeded");
+});
+
+test("TCP tunnel resets on data after FIN and surfaces failed sends", async () => {
+  const { DaemonTunnel } = await import("./daemon-tunnel.js");
+  const { TunnelStreamOpcode } = await import("@getpaseo/protocol/binary-frames/index");
+  let reset = 0;
+  const tunnel = new DaemonTunnel(
+    "fin",
+    () => {},
+    () => {},
+  );
+  tunnel.setHandlers({
+    onReset: () => {
+      reset += 1;
+    },
+  });
+  tunnel.handleFrame({
+    opcode: TunnelStreamOpcode.End,
+    tunnelId: tunnel.id,
+    payload: new Uint8Array(),
+  });
+  expect(tunnel.getState().state).toBe("upstream_half_closed");
+  tunnel.write(new Uint8Array([7]));
+  tunnel.handleFrame({
+    opcode: TunnelStreamOpcode.Data,
+    tunnelId: tunnel.id,
+    payload: new Uint8Array([1]),
+  });
+  expect(reset).toBe(1);
+  expect(tunnel.getState().terminationReason).toBe("data_after_end");
+  const denied = new DaemonTunnel(
+    "denied",
+    () => {
+      throw new Error("delivery denied");
+    },
+    () => {},
+  );
+  expect(() => denied.setHandlers({})).toThrow("delivery denied");
+  await denied.whenClosed();
+  expect(denied.getState().terminationReason).toBe("send_failed");
 });

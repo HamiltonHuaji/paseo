@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactElement, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { router } from "expo-router";
 import {
@@ -10,7 +10,7 @@ import {
 } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
-import { Settings2 } from "lucide-react-native";
+import { AlarmClock, Settings2 } from "lucide-react-native";
 import { readSelectOption, type ComposerOptionControls } from "@/agent-controls/option-controls";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { CombinedModelSelector } from "@/components/combined-model-selector";
@@ -93,6 +93,7 @@ import {
   PluginToolbarSlot,
   usePluginToolbarWidth,
 } from "@/composer/agent-controls/plugin-toolbar-slot";
+import { openAgentHeartbeats } from "@/schedules/heartbeat-editor";
 import {
   useAgentProfileEditor,
   useAgentProfilePicker,
@@ -138,6 +139,7 @@ interface ControlledAgentControlsProps {
   modeControl?: AgentModeControlValue | null;
   modelSelectorServerId?: string | null;
   isCompactLayout?: boolean;
+  trailingControl?: ReactElement;
 }
 
 export interface DraftAgentControlsProps {
@@ -451,6 +453,7 @@ function ControlledAgentControls({
   modeControl,
   modelSelectorServerId = null,
   isCompactLayout,
+  trailingControl,
 }: ControlledAgentControlsProps) {
   const { t } = useTranslation();
   const isCompactFormFactor = useIsCompactFormFactor();
@@ -491,7 +494,7 @@ function ControlledAgentControls({
     canSelectModel,
     thinkingOptions,
     controls: optionControls?.controls,
-    hasMode: modeControl !== null && modeControl !== undefined,
+    hasMode: modeControl != null,
     pluginItemCount,
   });
   const featureControls = useMemo(
@@ -512,7 +515,7 @@ function ControlledAgentControls({
     () => ({
       hasModel: canSelectModel,
       hasThinking: canSelectThinking,
-      hasMode: modeControl !== null && modeControl !== undefined,
+      hasMode: modeControl != null,
       features: featureControls,
       pluginItemsWidth,
       fontScale,
@@ -641,7 +644,7 @@ function ControlledAgentControls({
     [onSelectModel, onSelectProviderAndModel],
   );
 
-  if (!hasAnyControl) {
+  if (!hasAnyControl && !trailingControl) {
     return null;
   }
 
@@ -720,6 +723,7 @@ function ControlledAgentControls({
             onLayout={handlePluginItemsLayout}
           />
         ) : null}
+        {trailingControl}
       </View>
     </ComposerControlLayoutProvider>
   );
@@ -1006,6 +1010,32 @@ function useAgentOptionControls(
   );
 }
 
+function HeartbeatControl({ agentId, serverId }: { agentId: string; serverId: string }) {
+  const { t } = useTranslation();
+  const label = t("heartbeats.title");
+  const open = useCallback(() => {
+    Keyboard.dismiss();
+    openAgentHeartbeats(serverId, agentId);
+  }, [serverId, agentId]);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const items = useMemo<ComposerControlItem[]>(
+    () => [
+      {
+        id: "heartbeats",
+        type: "action",
+        title: label,
+        icon: AlarmClock,
+        onPress: open,
+        testID: "composer-heartbeats",
+      },
+    ],
+    [label, open],
+  );
+  return (
+    <ComposerControls items={items} surface="toolbar" openId={openId} onOpenIdChange={setOpenId} />
+  );
+}
+
 export const AgentControls = memo(function AgentControls({
   showToolbar,
   agentId,
@@ -1262,6 +1292,11 @@ export const AgentControls = memo(function AgentControls({
     [refreshSnapshot],
   );
 
+  const heartbeatControl = useMemo(
+    () => <HeartbeatControl agentId={agentId} serverId={serverId} />,
+    [agentId, serverId],
+  );
+
   if (!agent) {
     return null;
   }
@@ -1295,6 +1330,7 @@ export const AgentControls = memo(function AgentControls({
             disabled={!client}
             modeControl={modeControl}
             modelSelectorServerId={serverId}
+            trailingControl={heartbeatControl}
             isCompactLayout={isCompactLayout}
           />
         </>

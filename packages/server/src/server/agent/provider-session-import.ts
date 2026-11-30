@@ -125,7 +125,7 @@ export class ImportedHistory {
   }
 }
 
-async function collectImportedHistory(events: AsyncGenerator<AgentStreamEvent>) {
+export async function collectImportedHistory(events: AsyncGenerator<AgentStreamEvent>) {
   const history = new ImportedHistory();
   for await (const event of events) history.add(event);
   return history.result();

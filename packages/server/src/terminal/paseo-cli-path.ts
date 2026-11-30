@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve as resolvePath } from "node:path";
-
-// Where the Paseo CLI lives, for the PATH entry and PASEO_HOOK_CLI every terminal gets. Kept
-// apart from terminal.ts so the daemon can resolve it without loading node-pty.
+import {
+  currentDaemonDistribution,
+  type PaseoDaemonDistribution,
+} from "../server/session/daemon/distribution.js";
 
 const require = createRequire(import.meta.url);
 const PASEO_CLI_BIN_ENTRY = "@getpaseo/cli/bin/paseo";
@@ -23,6 +24,10 @@ export function resolvePaseoCliExecutablePath(): string | null {
     return resolvePath(configuredCli);
   }
 
+  if (currentDaemonDistribution.kind !== "official") {
+    return resolveDistributionPaseoCliEntrypoint(currentDaemonDistribution);
+  }
+
   const cliEntrypoint = resolvePaseoCliBinEntrypoint();
   if (!cliEntrypoint) {
     return null;
@@ -38,6 +43,28 @@ export function resolvePaseoCliExecutablePath(): string | null {
   }
 
   return externalCliEntrypoint;
+}
+
+export function resolveDistributionPaseoCliEntrypoint(
+  distribution: PaseoDaemonDistribution,
+): string | null {
+  if (distribution.kind === "official") return null;
+  const cliRoot =
+    distribution.kind === "source"
+      ? join(distribution.packageRoot, "packages", "cli")
+      : distribution.packageRoot;
+  const cliEntrypoint = join(cliRoot, "bin", "paseo");
+  return existsSync(cliEntrypoint) && existsSync(join(cliRoot, "dist", "index.js"))
+    ? resolvePath(cliEntrypoint)
+    : null;
+}
+
+export function resolveBundledPaseoCliEntrypoint(
+  distribution: PaseoDaemonDistribution,
+): string | null {
+  return distribution.kind === "bundled"
+    ? resolveDistributionPaseoCliEntrypoint(distribution)
+    : null;
 }
 
 function resolvePaseoCliBinEntrypoint(): string | null {

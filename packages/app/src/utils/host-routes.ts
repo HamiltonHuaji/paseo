@@ -496,6 +496,8 @@ export const SETTINGS_SECTION_SLUGS = [
   "sidebar",
   "chat",
   "shortcuts",
+  "integrations",
+  "skill-repositories",
   "notifications",
   "about",
 ] as const;
@@ -535,6 +537,8 @@ export const HOST_SECTION_SLUGS = [
   "plugins",
   "devices",
   "daemon",
+  "skill-repositories",
+  "host",
 ] as const;
 
 export type HostSectionSlug = (typeof HOST_SECTION_SLUGS)[number];

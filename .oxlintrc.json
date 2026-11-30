@@ -130,8 +130,12 @@
               "server/bootstrap.ts": ["existsSync", "unlinkSync"],
               // Startup configuration resolution: detect the bundled app distribution before the daemon listens.
               "server/config.ts": ["existsSync"],
+              // Startup distribution identity: evaluated once when the module loads, before listening.
+              "server/session/daemon/distribution.ts": ["existsSync", "readFileSync"],
+              // TODO: shell launch preparation is synchronous; migrate hook creation with the provider launch environment boundary.
+              "server/agent/paseo-cli-environment.ts": ["existsSync"],
               // Startup identity: load or create the daemon keypair before accepting connections.
-              "server/daemon-keypair.ts": ["existsSync", "readFileSync"],
+              "server/daemon-keypair.ts": ["readFileSync"],
               // Fatal exit diagnostics: synchronously flush the exit reason when the worker is about to terminate.
               "server/daemon-worker.ts": ["appendFileSync", "mkdirSync"],
               // Startup host identity: memoized scutil lookup is warmed before listening; later callers use the cache.
@@ -175,9 +179,9 @@
                 "writeFileSync"
               ],
               // TODO: constructor load plus runtime renew/revoke/prune use synchronous persistence; introduce ordered async mutations and readiness.
-              "server/push/token-store.ts": ["existsSync", "readFileSync"],
+              "server/push/token-store.ts": ["readFileSync"],
               // Startup identity: load or create the server id before accepting connections.
-              "server/server-id.ts": ["existsSync", "readFileSync"],
+              "server/server-id.ts": ["readFileSync"],
               // Listener lifecycle only: unlink the Unix socket before binding or after stopping the proxy.
               "server/service-proxy.ts": ["existsSync", "unlinkSync"],
               // TODO: self-update origin validation exposes synchronous package-root and realpath checks; migrate validation and its runtime interface together.

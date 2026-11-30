@@ -1,3 +1,5 @@
+import { sessionCanvas } from "./session-canvas";
+import { heartbeatSettings } from "./heartbeat-settings";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -7,6 +9,17 @@ export const ko: TranslationResources = {
     empty: "결과 없음",
     failed: "검색 실패: {{message}}",
   },
+  boardCanvas: {
+    zoomOut: "축소",
+    zoomIn: "확대",
+    zoomLevel: "배율: {{value}}",
+    zoomHint: "스크롤로 이동 · Ctrl+스크롤로 확대/축소",
+    actualSize: "실제 크기 (100%)",
+    fitAll: "전체 보기",
+    fitSelection: "선택 항목 보기",
+  },
+  sessionCanvas: sessionCanvas["ko"],
+  heartbeats: heartbeatSettings["ko"],
   paneFind: {
     connectionFailure: "이 채팅을 검색할 수 없습니다. 호스트 연결을 확인하고 다시 시도하세요.",
     historyChangedFailure: "검색 중에 채팅이 변경되었습니다. 다시 검색하세요.",
@@ -355,9 +368,15 @@ export const ko: TranslationResources = {
       copyMessage: "메시지 복사",
       forkMenu: "여기에서 채팅 분기",
       turnStats: "턴 통계",
+      forkImplementationNative: "네이티브 대화 분기",
+      forkImplementationCopiedContext: "채팅 기록 복사",
       forkInNewTab: "새 탭으로 분기",
       forkInNewWorkspace: "새 워크스페이스로 분기",
       forkUnavailable: "이를 사용하려면 호스트를 업데이트하세요.",
+      forkNativeUnavailable:
+        "Codex 대화를 네이티브로 분기하려면 Paseo 클라이언트와 호스트를 업데이트하세요.",
+      forkWaitForTurn: "현재 턴이 끝날 때까지 기다린 후 분기하세요.",
+      forkSameHost: "Codex 네이티브 분기는 원본 호스트에 있어야 합니다.",
       forkMissingWorkspace: "이 에이전트는 워크스페이스에 속해 있지 않습니다.",
       forkFailed: "채팅을 분기하지 못했습니다.",
       openFile: "파일 열기",
@@ -458,6 +477,8 @@ export const ko: TranslationResources = {
       all: "전체",
     },
     status: {
+      importCopy: en.importSession.status.importCopy,
+      retryImport: en.importSession.status.retryImport,
       connectHost: "세션을 가져오려면 호스트에 연결하세요",
       updateHost: "세션을 가져오려면 호스트를 업데이트하세요.",
       noProviders: "가져올 수 있는 프로바이더가 활성화되어 있지 않습니다.",
@@ -573,6 +594,7 @@ export const ko: TranslationResources = {
       },
       errors: {
         failedToListDirectory: "디렉터리 목록을 불러오지 못했습니다",
+        outsideWorkspace: "이 파일은 작업 공간의 파일 트리 밖에 있습니다.",
         createFailed: "항목을 만들지 못했습니다",
         renameFailed: "항목 이름을 바꾸지 못했습니다",
         duplicateFailed: "항목을 복제하지 못했습니다",
@@ -712,7 +734,10 @@ export const ko: TranslationResources = {
         copyAgentId: "에이전트 ID 복사",
         copyTerminalId: "터미널 ID 복사",
         copyFilePath: "파일 경로 복사",
+        revealInExplorer: "파일 탐색기에 표시",
         rename: "이름 변경",
+        moveToStart: "맨 위로 이동",
+        moveToEnd: "맨 아래로 이동",
         closeAbove: "위쪽 탭 닫기",
         closeBelow: "아래쪽 탭 닫기",
         closeLeft: "왼쪽 탭 닫기",
@@ -1605,6 +1630,7 @@ export const ko: TranslationResources = {
         idle: "업데이트 상태를 아직 확인하지 않았습니다.",
       },
       installError: "데스크톱 앱 업데이트를 설치할 수 없습니다.",
+      official: { switchFailed: "Unable to switch to the official Paseo build." },
       callout: {
         downloadingTitle: "업데이트 다운로드 중",
         installingTitle: "업데이트 설치 중",
@@ -2153,6 +2179,7 @@ export const ko: TranslationResources = {
       parentAgent: "상위 에이전트",
       openParent: "상위 에이전트 열기",
     },
+    executionUnknown: "실행 상태 알 수 없음",
     title: "하위 에이전트",
     pillLabelOne: "하위 에이전트 1개",
     pillLabelMany: "하위 에이전트 {{count}}개",
@@ -2407,6 +2434,7 @@ export const ko: TranslationResources = {
     },
   },
   settings: {
+    skillRepos: en.settings.skillRepos,
     title: "설정",
     loading: "설정 불러오는 중...",
     groups: {
@@ -2443,6 +2471,7 @@ export const ko: TranslationResources = {
       permissions: "권한",
       diagnostics: "진단",
       about: "정보",
+      skillRepositories: en.settings.sections.skillRepositories,
     },
     clientHosts: {
       title: "저장된 호스트",
@@ -2643,22 +2672,8 @@ export const ko: TranslationResources = {
       },
       defaultSend: {
         label: "기본 전송",
-        descriptions: {
-          interrupt:
-            "에이전트가 실행 중일 때 Enter는 중단합니다. Command/Ctrl+Enter는 대기열에 추가합니다.",
-          steer:
-            "에이전트가 실행 중일 때 Enter는 현재 턴에 지시합니다. Command/Ctrl+Enter는 대기열에 추가합니다.",
-          queue:
-            "에이전트가 실행 중일 때 Enter는 대기열에 추가합니다. Command/Ctrl+Enter는 제출합니다.",
-        },
-        commandEnterDescriptions: {
-          interrupt:
-            "에이전트가 실행 중일 때 {{modifier}}+Enter는 중단합니다. Enter는 줄바꿈합니다.",
-          steer:
-            "에이전트가 실행 중일 때 {{modifier}}+Enter는 현재 턴에 지시합니다. Enter는 줄바꿈합니다.",
-          queue:
-            "에이전트가 실행 중일 때 {{modifier}}+Enter는 대기열에 추가합니다. Enter는 줄바꿈합니다.",
-        },
+        descriptions: en.settings.general.defaultSend.descriptions,
+        commandEnterDescriptions: en.settings.general.defaultSend.commandEnterDescriptions,
         options: {
           interrupt: "중단",
           steer: "지시",
@@ -2766,6 +2781,14 @@ export const ko: TranslationResources = {
       },
       updates: {
         label: "앱 업데이트",
+        forkLabel: "Fork updates",
+        android: {
+          available: "Signed APK {{version}} is available.",
+          latest: "This device is up to date at {{version}}.",
+          unavailable: "Fork APK release status is unavailable.",
+          checkFailed: "Unable to check the fork APK release.",
+          download: "Download APK",
+        },
         readyToInstall: "설치 준비됨: {{version}}",
         downloadTitle: "데스크톱 업데이트 다운로드",
         downloadMessage: "이 컴퓨터에 Paseo 업데이트를 다운로드하고 설치합니다",
@@ -2783,6 +2806,22 @@ export const ko: TranslationResources = {
         checking: "확인 중...",
         alertTitle: "오류",
         alertMessage: "업데이트 확인 대화 상자를 열 수 없습니다.",
+        official: {
+          label: "Official Paseo",
+          checking: "Checking official releases...",
+          newerAvailable:
+            "This fork is based on {{baseVersion}}; official {{latestVersion}} is available.",
+          latest: "This fork is based on the latest official release, {{version}}.",
+          unavailable: "Official release status is unavailable.",
+          check: "Check official",
+          viewRelease: "View release",
+          switchTo: "Switch to {{version}}",
+          switching: "Switching...",
+          switchTitle: "Switch to official Paseo?",
+          switchMessage:
+            "This will stop running agents and terminal sessions, then replace this fork with the official build. Returning to the fork requires manually installing it from HamiltonHuaji/paseo Releases.",
+          switchConfirm: "Switch to official",
+        },
       },
     },
     appearance: {
@@ -2799,6 +2838,11 @@ export const ko: TranslationResources = {
           pureBlack: "순수 검정",
           auto: "시스템",
         },
+      },
+      workspaceTabs: {
+        title: "워크스페이스 탭",
+        description: "넓은 창에서는 왼쪽에 표시하고 좁은 창에서는 위쪽으로 돌아갑니다",
+        options: { top: "위쪽", left: "왼쪽" },
       },
       detailLevel: {
         title: "세부 수준",
@@ -3262,6 +3306,18 @@ export const ko: TranslationResources = {
           confirmMessage:
             "그러면 데몬이 최신 버전으로 업데이트되고 다시 시작됩니다. 실행 중인 에이전트가 잠시 중단됩니다.",
           updating: "업데이트 중...",
+          clientDownloadHint:
+            "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
+          managedHint:
+            "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          phaseUploading: "Sending package",
+          phaseVerifying: "Checking package",
+          clientDownloading: "Downloading on this computer",
+          cancelling: "Stopping update process…",
+          cancelled: "Update cancelled. You can retry.",
+          downloadOnHost: "Download on host",
+          downloadOnClient: "Download on this computer",
+          resumeUpload: "Resume upload",
           phaseStarting: "업데이트 준비 중...",
           phaseDownloading: "패키지 다운로드 중...",
           phaseInstalling: "설치 중...",

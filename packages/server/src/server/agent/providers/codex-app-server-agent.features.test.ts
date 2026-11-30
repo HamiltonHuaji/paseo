@@ -19,6 +19,7 @@ import { CodexAppServerAgentSession } from "./codex-app-server-agent.js";
 import {
   createFakeCodexAppServer,
   waitForNextTimelineItem,
+  waitForNextEvent,
   type FakeCodexAppServer,
 } from "./codex/test-utils/fake-app-server.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -68,9 +69,9 @@ function speedControlWith(choices: { value: string; label: string }[]) {
 /** The Speed control for a model that advertises Fast. */
 function speedControl() {
   return speedControlWith([
-    { value: "default", label: "Normal" },
-    { value: "flex", label: "Flex" },
-    { value: "priority", label: "Fast" },
+    expect.objectContaining({ value: "default", label: "Normal" }),
+    expect.objectContaining({ value: "flex", label: "Flex" }),
+    expect.objectContaining({ value: "priority", label: "Fast" }),
   ]);
 }
 
@@ -80,8 +81,8 @@ function speedControl() {
  */
 function flexSpeedControl() {
   return speedControlWith([
-    { value: "default", label: "Normal" },
-    { value: "flex", label: "Flex" },
+    expect.objectContaining({ value: "default", label: "Normal" }),
+    expect.objectContaining({ value: "flex", label: "Flex" }),
   ]);
 }
 
@@ -140,7 +141,12 @@ function createConfig(overrides: Partial<AgentSessionConfig> = {}): AgentSession
 
 function createSessionHarness(
   configOverrides: Partial<AgentSessionConfig> = {},
-  options: { logger?: pino.Logger; models?: unknown[]; userAgent?: string } = {},
+  options: {
+    logger?: pino.Logger;
+    models?: unknown[];
+    userAgent?: string;
+    config?: Record<string, unknown>;
+  } = {},
 ): {
   session: CodexFeaturesTestSession;
   appServer: FakeCodexAppServer;
@@ -150,6 +156,7 @@ function createSessionHarness(
     initialize: () => ({ userAgent: options.userAgent ?? "codex/0.156.0" }),
     "collaborationMode/list": () => ({ data: TEST_COLLABORATION_MODES }),
     "model/list": () => ({ data: options.models ?? TEST_SPEED_MODELS }),
+    "config/read": () => ({ config: options.config ?? {} }),
   });
   const session = new CodexAppServerAgentSession(
     { ...config, provider: CODEX_PROVIDER },
@@ -270,10 +277,10 @@ describe("Codex app-server provider controls", () => {
           type: "select",
           defaultValue: "default",
           choices: [
-            { value: "default", label: "Normal" },
-            { value: "flex", label: "Flex" },
-            { value: "priority", label: "Fast" },
-            { value: "ultrafast", label: "Ultrafast" },
+            expect.objectContaining({ value: "default", label: "Normal" }),
+            expect.objectContaining({ value: "flex", label: "Flex" }),
+            expect.objectContaining({ value: "priority", label: "Fast" }),
+            expect.objectContaining({ value: "ultrafast", label: "Ultrafast" }),
           ],
         }),
       );
@@ -306,9 +313,9 @@ describe("Codex app-server provider controls", () => {
         expect.objectContaining({
           key: "service_tier",
           choices: [
-            { value: "default", label: "Normal" },
-            { value: "flex", label: "Flex" },
-            { value: "future-tier", label: "Future speed" },
+            expect.objectContaining({ value: "default", label: "Normal" }),
+            expect.objectContaining({ value: "flex", label: "Flex" }),
+            expect.objectContaining({ value: "future-tier", label: "Future speed" }),
           ],
         }),
       );
@@ -392,7 +399,7 @@ describe("Codex app-server provider controls", () => {
     }
   });
 
-  test("switching to a model without the selected tier resets speed", async () => {
+  test("rejects a model switch that would silently discard an explicit tier", async () => {
     const { session, appServer } = await createConnectedSession(
       { model: "ultra-model", providerOptions: { service_tier: "ultrafast" } },
       {
@@ -406,62 +413,133 @@ describe("Codex app-server provider controls", () => {
       },
     );
     try {
-      await session.setModel("gpt-6.1-sol");
-      expect(session.controls).toContainEqual(
-        expect.objectContaining({
-          key: "service_tier",
-          choices: [
-            { value: "default", label: "Normal" },
-            { value: "flex", label: "Flex" },
-            { value: "priority", label: "Fast" },
-          ],
-        }),
-      );
-      await session.startTurn("hello");
-      await expect(appServer.waitForTurnStart()).resolves.toMatchObject({ serviceTier: "default" });
-    } finally {
-      await session.close();
-    }
-  });
-
-  test("a Fast chosen as `fast` is kept as the catalog's id, so a model with a different Fast id resets it", async () => {
-    const { session, appServer } = await createConnectedSession(
-      { model: "model-a" },
-      {
-        models: [
-          {
-            id: "model-a",
-            isDefault: true,
-            serviceTiers: [{ id: "priority", name: "Fast", description: "Faster" }],
-          },
-          {
-            id: "model-b",
-            serviceTiers: [{ id: "rapid", name: "Fast", description: "Faster" }],
-          },
-        ],
-      },
-    );
-    const events: AgentStreamEvent[] = [];
-    session.subscribe((event) => events.push(event));
-    try {
-      await expect(session.applyOptions?.({ service_tier: "fast" })).resolves.toEqual({
-        service_tier: "priority",
+      await session.startTurn("initial");
+      const initialTurn = await appServer.waitForTurnStart();
+      appServer.startsTurn({ threadId: String(initialTurn.threadId) });
+      const settled = waitForNextEvent(session, "turn_completed");
+      appServer.completeTurn();
+      await settled;
+      await expect(session.setModel("gpt-6.1-sol")).rejects.toThrow("ultrafast");
+      expect((await session.getRuntimeInfo()).model).toBe("ultra-model");
+      expect(session.describePersistence()?.metadata?.providerOptions).toMatchObject({
+        service_tier: "ultrafast",
       });
-
-      await session.setModel("model-b");
-
-      // The option the session reports and the tier the turn runs are the same speed.
-      expect(events.filter((event) => event.type === "options_changed")).toEqual([
-        expect.objectContaining({ patch: { service_tier: "default" } }),
-      ]);
+      await session.applyOptions?.({ service_tier: "default" });
+      await session.setModel("gpt-6.1-sol");
       await session.startTurn("hello");
-      await expect(appServer.waitForTurnStart()).resolves.toMatchObject({ serviceTier: "default" });
+      expect(
+        appServer.requests().findLast(({ method }) => method === "turn/start")?.params,
+      ).toMatchObject({ serviceTier: "default" });
     } finally {
       await session.close();
     }
   });
 
-  test("`fast` maps to the catalog's request id", async () => {
+  test("follows configured defaults without persisting them as explicit selections", async () => {
+    const config = {
+      model: "gpt-6-astra",
+      model_reasoning_effort: "xhigh",
+      service_tier: "priority",
+    };
+    const { session, appServer } = createSessionHarness(
+      { model: undefined, thinkingOptionId: undefined },
+      { config },
+    );
+    try {
+      await session.connect();
+      await session.startTurn("first configured turn");
+      await expect(appServer.waitForTurnStart()).resolves.toMatchObject({
+        model: "gpt-6-astra",
+        effort: "xhigh",
+        serviceTier: "priority",
+        collaborationMode: { settings: { model: "gpt-6-astra", reasoning_effort: "xhigh" } },
+      });
+      const saved = waitForNextEvent(session, "thread_started");
+      appServer.startsTurn({ threadId: "thread-1" });
+      await saved;
+      const metadata = session.describePersistence()?.metadata;
+      expect(metadata?.model).toBeNull();
+      expect(metadata?.thinkingOptionId).toBeNull();
+      expect(metadata?.providerOptions).not.toHaveProperty("service_tier");
+      appServer.completeTurn();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      Object.assign(config, {
+        model: "gpt-6-sol",
+        model_reasoning_effort: "high",
+        service_tier: "default",
+      });
+      await session.startTurn("updated configured turn");
+      expect(
+        appServer.requests().findLast(({ method }) => method === "turn/start")?.params,
+      ).toMatchObject({
+        model: "gpt-6-sol",
+        effort: "high",
+        serviceTier: "default",
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("rejects a saved explicit tier removed from the model catalog", async () => {
+    const { session, appServer } = createSessionHarness({
+      providerOptions: { service_tier: "retired-tier" },
+    });
+    try {
+      await expect(session.connect()).rejects.toThrow("retired-tier");
+      expect(appServer.requests().some(({ method }) => method === "thread/start")).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([{ service_tier: "fast" }, { fast_mode: true }])(
+    "rejects saved Fast intent when the model no longer declares it: %j",
+    async (featureValues) => {
+      const { session, appServer } = createSessionHarness({
+        model: "gpt-5.4-mini",
+        providerOptions: convertLegacyOptions({ provider: "codex", options: featureValues }),
+      });
+      try {
+        await expect(session.connect()).rejects.toThrow("Codex speed 'fast' is not available");
+        expect(appServer.requests().some(({ method }) => method === "thread/start")).toBe(false);
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test("rejects reasoning choices outside the selected model's declared capabilities", async () => {
+    const models = [
+      {
+        id: "gpt-5.4",
+        isDefault: true,
+        defaultReasoningEffort: "low",
+        supportedReasoningEfforts: [{ reasoningEffort: "low" }],
+      },
+    ];
+    const invalid = createSessionHarness({ thinkingOptionId: "high" }, { models });
+    try {
+      await expect(invalid.session.connect()).rejects.toThrow(
+        "reasoning effort 'high' is not available",
+      );
+    } finally {
+      await invalid.session.close();
+    }
+    const valid = createSessionHarness({ thinkingOptionId: "low" }, { models });
+    try {
+      await valid.session.connect();
+      await expect(valid.session.setThinkingOption!("high")).rejects.toThrow(
+        "reasoning effort 'high' is not available",
+      );
+      expect(valid.session.describePersistence()).toBeNull();
+      expect(await valid.session.getRuntimeInfo()).toMatchObject({ thinkingOptionId: "low" });
+    } finally {
+      await valid.session.close();
+    }
+  });
+
+  test("maps legacy Fast commands to the catalog's request id", async () => {
     const { session, appServer } = await createConnectedSession();
     try {
       await session.applyOptions?.({ service_tier: "fast" });
@@ -516,11 +594,8 @@ describe("Codex app-server provider controls", () => {
     "o3",
     "o4-mini",
     "gpt-6-unknown",
-  ])("does not expose or restore Fast for %s", async (model) => {
-    const { session, appServer } = await createConnectedSession({
-      model,
-      providerOptions: { service_tier: "fast" },
-    });
+  ])("does not expose Fast for %s", async (model) => {
+    const { session, appServer } = await createConnectedSession({ model });
     const fresh = await createConnectedSession({ model });
     try {
       // Flex is not a catalog tier, so it stays on offer; the Fast the record asked for does not.
@@ -576,18 +651,16 @@ describe("Codex app-server provider controls", () => {
     expect(session.controls).toEqual([flexSpeedControl(), PLAN_CONTROL]);
   });
 
-  test("constructor ignores restored fast mode when model does not support it", async () => {
-    const { session, appServer } = await createConnectedSession({
+  test("rejects restored Fast for a model absent from the catalog", async () => {
+    const { session } = createSessionHarness({
       model: "gpt-3.5-turbo",
       providerOptions: { service_tier: "fast" },
     });
-
-    expect(session.controls).toEqual([flexSpeedControl(), PLAN_CONTROL]);
-
-    await session.startTurn("hello");
-    await expect(appServer.waitForTurnStart()).resolves.toMatchObject({
-      serviceTier: "default",
-    });
+    try {
+      await expect(session.connect()).rejects.toThrow("Codex speed 'fast' is not available");
+    } finally {
+      await session.close();
+    }
   });
 
   test("selecting Fast sends the catalog service tier", async () => {
@@ -604,22 +677,15 @@ describe("Codex app-server provider controls", () => {
   test.each([
     { name: "a model catalog", models: TEST_SPEED_MODELS },
     { name: "an empty model catalog", models: [] },
-  ])("older Codex clears saved Flex with $name", async ({ models }) => {
-    const { session, appServer } = await createConnectedSession(
-      { thinkingOptionId: "medium", providerOptions: { service_tier: "flex" } },
-      { models, userAgent: "codex/0.155.0" },
+  ])("older Codex rejects unsupported saved Flex with $name", async ({ models }) => {
+    const { session } = createSessionHarness(
+      { providerOptions: { service_tier: "flex" } },
+      { userAgent: "codex/0.126.0", models },
     );
     try {
-      const speed = session.controls?.find((control) => control.key === "service_tier");
-      expect(
-        speed?.type === "select" && speed.choices.some((choice) => choice.value === "flex"),
-      ).toBeFalsy();
-      await expect(session.applyOptions?.({ service_tier: "flex" })).rejects.toThrow(
-        "Codex speed 'flex' is not available",
+      await expect(session.connect()).rejects.toThrow(
+        models.length ? "Codex speed 'flex' is not available" : "No models available",
       );
-      expect(session.openOptionsPatch).toEqual({ service_tier: "default" });
-      await session.startTurn("hello");
-      await expect(appServer.waitForTurnStart()).resolves.toMatchObject({ serviceTier: "default" });
     } finally {
       await session.close();
     }
@@ -686,8 +752,8 @@ describe("Codex app-server provider controls", () => {
         expect.objectContaining({
           key: "service_tier",
           choices: [
-            { value: "default", label: "Normal" },
-            { value: "flex", label: "Slow lane" },
+            expect.objectContaining({ value: "default", label: "Normal" }),
+            expect.objectContaining({ value: "flex", label: "Slow lane" }),
           ],
         }),
       );
@@ -789,19 +855,20 @@ describe("Codex app-server provider controls", () => {
     });
   });
 
-  test("opening on a model without the saved tier runs Normal and the open patch says so", async () => {
-    const models = [
-      { id: "plain", isDefault: true, defaultReasoningEffort: "medium", serviceTiers: [] },
-    ];
-    const { session, appServer } = await createConnectedSession(
+  test("opening on a model without the saved tier reports an actionable error", async () => {
+    const { session } = createSessionHarness(
       { model: "plain", providerOptions: { service_tier: "priority" } },
-      { models },
+      {
+        models: [
+          { id: "plain", isDefault: true, defaultReasoningEffort: "medium", serviceTiers: [] },
+        ],
+      },
     );
-
-    expect(session.openOptionsPatch).toEqual({ service_tier: "default" });
-
-    await session.startTurn("hello");
-    await expect(appServer.waitForTurnStart()).resolves.toMatchObject({ serviceTier: "default" });
+    try {
+      await expect(session.connect()).rejects.toThrow("Codex speed 'priority' is not available");
+    } finally {
+      await session.close();
+    }
   });
 
   test("a saved service_tier: fast runs as the model's Fast tier and the open patch names that tier", async () => {
@@ -826,7 +893,7 @@ describe("Codex app-server provider controls", () => {
     await expect(appServer.waitForTurnStart()).resolves.toMatchObject({ serviceTier: "priority" });
   });
 
-  test("switching to a model without the speed tier says Normal and keeps it so on the way back", async () => {
+  test("switching to a model without the explicit speed tier rejects and preserves the original", async () => {
     const models = [
       ...TEST_SPEED_MODELS,
       { id: "plain", isDefault: false, defaultReasoningEffort: "medium", serviceTiers: [] },
@@ -838,14 +905,12 @@ describe("Codex app-server provider controls", () => {
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
 
-    await session.setModel?.("plain");
+    await expect(session.setModel("plain")).rejects.toThrow("is not available");
     await session.setModel?.("gpt-5.4");
 
-    expect(events.filter((event) => event.type === "options_changed")).toEqual([
-      { type: "options_changed", provider: "codex", patch: { service_tier: "default" } },
-    ]);
+    expect(events.filter((event) => event.type === "options_changed")).toEqual([]);
     await session.startTurn("hello");
-    await expect(appServer.waitForTurnStart()).resolves.toMatchObject({ serviceTier: "default" });
+    await expect(appServer.waitForTurnStart()).resolves.toMatchObject({ serviceTier: "priority" });
   });
 
   describe("legacy Fast (fast_mode) saved or requested before service_tier", () => {
@@ -999,7 +1064,7 @@ describe("Codex app-server provider controls", () => {
       const { create, shownSpeed, runTurn } = createLegacyFastHarness({ fast_mode: true });
       const agentId = await create();
 
-      expect(shownSpeed(agentId)).toMatchObject(FAST);
+      expect(shownSpeed(agentId)).toMatchObject({ ...FAST, own: undefined });
       await runTurn(agentId, "priority");
     });
 
@@ -1153,10 +1218,12 @@ describe("Codex app-server provider controls", () => {
     expect(JSON.stringify(entry)).not.toContain(prompt);
   });
 
-  test("setModel clears fast mode when switching to an unsupported model", async () => {
+  test("changing to an unsupported model requires clearing the selected speed first", async () => {
     const { session, appServer } = await createConnectedSession();
 
     await session.applyOptions?.({ service_tier: "priority" });
+    await expect(session.setModel("gpt-3.5-turbo")).rejects.toThrow("priority");
+    await session.applyOptions?.({ service_tier: "default" });
     await session.setModel("gpt-3.5-turbo");
 
     expect(session.controls).toEqual([flexSpeedControl(), PLAN_CONTROL]);

@@ -463,8 +463,10 @@ function mergeModelAdditions(
 // Every session member must cross this boundary, including optional capabilities.
 type ForwardedAgentSession = { [K in keyof Required<AgentSession>]: AgentSession[K] };
 
+const wrappedSessions = new WeakMap<AgentSession, AgentSession>();
+
 export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession): AgentSession {
-  return {
+  const wrapped = {
     provider,
     get id() {
       return inner.id;
@@ -517,6 +519,24 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     revertBoth: inner.revertBoth?.bind(inner),
     tryHandleOutOfBand: inner.tryHandleOutOfBand?.bind(inner),
   } satisfies ForwardedAgentSession;
+  wrappedSessions.set(wrapped, inner);
+  return wrapped;
+}
+
+function wrapSessionListing(
+  inner: AgentClient,
+  configuredDefaults: () => ProviderOptions | undefined,
+): Pick<AgentClient, "listImportableSessions" | "listImportableSessionsPage"> {
+  const list = inner.listImportableSessions?.bind(inner);
+  const page = inner.listImportableSessionsPage?.bind(inner);
+  return {
+    listImportableSessions: list
+      ? async (options) => list({ ...options, providerOptions: configuredDefaults() })
+      : undefined,
+    listImportableSessionsPage: page
+      ? async (options) => page({ ...options, providerOptions: configuredDefaults() })
+      : undefined,
+  };
 }
 
 function bindClientDirectMethods(inner: AgentClient) {
@@ -547,7 +567,6 @@ function wrapClientProvider(
   configuredOptions: ProviderOptions | undefined,
   supportsLaunchWrap: boolean,
 ): AgentClient {
-  const listImportableSessions = inner.listImportableSessions?.bind(inner);
   const importSession = inner.importSession?.bind(inner);
   const listControls = inner.listControls?.bind(inner);
   const archiveNativeSession = inner.archiveNativeSession?.bind(inner);
@@ -598,6 +617,24 @@ function wrapClientProvider(
           { ...options, configuredModelIds },
         ),
       ),
+    forkSession: inner.forkSession
+      ? async (source, input, launchContext) =>
+          wrapSessionProvider(
+            provider,
+            await inner.forkSession!(
+              wrappedSessions.get(source) ?? source,
+              {
+                ...input,
+                targetConfig: {
+                  ...input.targetConfig,
+                  provider: inner.provider,
+                  providerOptions: withDefaults(input.targetConfig.providerOptions),
+                },
+              },
+              launchContext,
+            ),
+          )
+      : undefined,
     fetchCatalog: async (options, context) => {
       const catalog = await inner.fetchCatalog(
         { ...options, providerOptions: configuredDefaults() },
@@ -632,10 +669,21 @@ function wrapClientProvider(
             providerOptions: withDefaults(config.providerOptions),
           })
       : undefined,
-    listImportableSessions: listImportableSessions
-      ? async (options) =>
-          await listImportableSessions({ ...options, providerOptions: configuredDefaults() })
+    readSessionLineage: inner.readSessionLineage?.bind(inner),
+    openHistoryReader: inner.openHistoryReader
+      ? (handle, config, context, signal) =>
+          inner.openHistoryReader!(
+            { ...handle, provider: inner.provider },
+            {
+              ...config,
+              provider: inner.provider,
+              providerOptions: withDefaults(config.providerOptions),
+            },
+            context,
+            signal,
+          )
       : undefined,
+    ...wrapSessionListing(inner, configuredDefaults),
     importSession: importSession
       ? async (input, context) => {
           const imported = await importSession(input, {

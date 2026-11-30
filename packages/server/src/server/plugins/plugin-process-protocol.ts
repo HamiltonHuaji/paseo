@@ -100,8 +100,20 @@ export type PluginProcessRequest =
   | { type: "worktree.remove"; requestId: string; request: unknown }
   | { type: "worktree.restore"; requestId: string; request: unknown }
   | { type: "worktree.cancel"; requestId: string }
-  | { type: "usage.fetch"; requestId: string; sourceId: string; input: unknown }
-  | { type: "usage.discover"; requestId: string; sourceId: string; scope: UsageScope }
+  | {
+      type: "usage.fetch";
+      requestId: string;
+      sourceId: string;
+      input: unknown;
+      networkEnv?: Record<string, string>;
+    }
+  | {
+      type: "usage.discover";
+      requestId: string;
+      sourceId: string;
+      scope: UsageScope;
+      networkEnv?: Record<string, string>;
+    }
   | { type: "invoke"; requestId: string; method: string; input: unknown }
   | {
       type: "subscribe";
@@ -340,6 +352,7 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
     z
       .object({
         type: z.literal("usage.fetch"),
+        networkEnv: z.record(z.string(), z.string()).optional(),
         requestId: z.string(),
         sourceId: z.string(),
         input: z.unknown(),
@@ -348,6 +361,7 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
     z
       .object({
         type: z.literal("usage.discover"),
+        networkEnv: z.record(z.string(), z.string()).optional(),
         requestId: z.string(),
         sourceId: z.string(),
         scope: UsageScopeSchema,

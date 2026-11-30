@@ -1,3 +1,5 @@
+import { sessionCanvas } from "./session-canvas";
+import { heartbeatSettings } from "./heartbeat-settings";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -7,6 +9,17 @@ export const fr: TranslationResources = {
     empty: "Aucun résultat",
     failed: "Échec de la recherche : {{message}}",
   },
+  boardCanvas: {
+    zoomOut: "Réduire",
+    zoomIn: "Agrandir",
+    zoomLevel: "Zoom : {{value}}",
+    zoomHint: "Défilez pour déplacer · Ctrl+défilement pour zoomer",
+    actualSize: "Taille réelle (100 %)",
+    fitAll: "Tout afficher",
+    fitSelection: "Afficher la sélection",
+  },
+  sessionCanvas: sessionCanvas["fr"],
+  heartbeats: heartbeatSettings["fr"],
   paneFind: {
     connectionFailure:
       "Impossible de rechercher dans cette conversation. Vérifiez la connexion à l’hôte et réessayez.",
@@ -357,13 +370,19 @@ export const fr: TranslationResources = {
       copyCode: "Copier le code",
       copyTurn: "Copier l’échange",
       copyMessage: "Copier le message",
-      forkMenu: "Forker la conversation à partir d’ici",
       turnStats: "Statistiques de l’échange",
-      forkInNewTab: "Forker dans un nouvel onglet",
-      forkInNewWorkspace: "Forker dans un nouvel espace de travail",
-      forkUnavailable: "Mettez à jour l’hôte pour utiliser cette fonction.",
-      forkMissingWorkspace: "Cet agent n’est dans aucun espace de travail.",
-      forkFailed: "Impossible de forker la conversation",
+      forkMenu: "Dupliquer le message",
+      forkImplementationNative: "Duplication native de la conversation",
+      forkImplementationCopiedContext: "Copie l’historique de discussion",
+      forkInNewTab: "Dupliquer dans un nouvel onglet",
+      forkInNewWorkspace: "Dupliquer dans un nouvel espace de travail",
+      forkUnavailable: "Mettez l'hôte à jour pour utiliser ceci.",
+      forkNativeUnavailable:
+        "Mettez à jour le client Paseo et l'hôte pour dupliquer les conversations Codex.",
+      forkWaitForTurn: "Attendez la fin du tour actuel avant de dupliquer.",
+      forkSameHost: "Une duplication native Codex doit rester sur l'hôte source.",
+      forkMissingWorkspace: "Cet agent n'est pas dans un espace de travail.",
+      forkFailed: "Impossible de dupliquer le chat",
       openFile: "Ouvrir le fichier",
       copied: "Copié",
     },
@@ -462,6 +481,8 @@ export const fr: TranslationResources = {
       all: "Tous",
     },
     status: {
+      importCopy: en.importSession.status.importCopy,
+      retryImport: en.importSession.status.retryImport,
       connectHost: "Connectez-vous à un hôte pour importer des sessions",
       updateHost: "Mettez à jour l’hôte pour importer des sessions.",
       noProviders: "Aucun fournisseur importable n’est activé.",
@@ -577,6 +598,7 @@ export const fr: TranslationResources = {
       },
       errors: {
         failedToListDirectory: "Impossible de lister le répertoire",
+        outsideWorkspace: "Ce fichier est hors de l’arborescence de l’espace de travail.",
         createFailed: "Impossible de créer l’élément",
         renameFailed: "Impossible de renommer l’élément",
         duplicateFailed: "Impossible de dupliquer l’élément",
@@ -717,7 +739,10 @@ export const fr: TranslationResources = {
         copyAgentId: "Copier l’ID de l’agent",
         copyTerminalId: "Copier l’ID du terminal",
         copyFilePath: "Copier le chemin du fichier",
+        revealInExplorer: "Afficher dans l’explorateur de fichiers",
         rename: "Renommer",
+        moveToStart: "Déplacer tout en haut",
+        moveToEnd: "Déplacer tout en bas",
         closeAbove: "Fermer les onglets au-dessus",
         closeBelow: "Fermer les onglets en dessous",
         closeLeft: "Fermer les onglets à gauche",
@@ -1630,6 +1655,7 @@ export const fr: TranslationResources = {
         idle: "Les mises à jour n’ont pas encore été vérifiées.",
       },
       installError: "Impossible d’installer la mise à jour de l’application de bureau.",
+      official: { switchFailed: "Unable to switch to the official Paseo build." },
       callout: {
         downloadingTitle: "Téléchargement de la mise à jour",
         installingTitle: "Installation de la mise à jour",
@@ -2194,6 +2220,7 @@ export const fr: TranslationResources = {
       parentAgent: "Agent parent",
       openParent: "Ouvrir le parent",
     },
+    executionUnknown: "État d’exécution inconnu",
     title: "Sous-agents",
     pillLabelOne: "1 sous-agent",
     pillLabelMany: "{{count}} sous-agents",
@@ -2450,6 +2477,7 @@ export const fr: TranslationResources = {
     },
   },
   settings: {
+    skillRepos: en.settings.skillRepos,
     title: "Paramètres",
     loading: "Chargement des paramètres…",
     groups: {
@@ -2486,6 +2514,7 @@ export const fr: TranslationResources = {
       permissions: "Autorisations",
       diagnostics: "Diagnostic",
       about: "À propos",
+      skillRepositories: en.settings.sections.skillRepositories,
     },
     clientHosts: {
       title: "Hôtes enregistrés",
@@ -2691,22 +2720,8 @@ export const fr: TranslationResources = {
       },
       defaultSend: {
         label: "Envoi par défaut",
-        descriptions: {
-          interrupt:
-            "Quand l’agent est en cours d’exécution, Entrée l’interrompt. Cmd/Ctrl+Entrée met en file d’attente.",
-          steer:
-            "Quand l’agent est en cours d’exécution, Entrée réoriente le tour en cours. Cmd/Ctrl+Entrée met en file d’attente.",
-          queue:
-            "Quand l’agent est en cours d’exécution, Entrée met en file d’attente. Cmd/Ctrl+Entrée envoie.",
-        },
-        commandEnterDescriptions: {
-          interrupt:
-            "Lorsque l'agent est en cours d'exécution, {{modifier}}+Entrée interrompt. Entrée insère une nouvelle ligne.",
-          steer:
-            "Lorsque l'agent est en cours d'exécution, {{modifier}}+Entrée oriente le tour actif. Entrée insère une nouvelle ligne.",
-          queue:
-            "Lorsque l'agent est en cours d'exécution, {{modifier}}+Entrée met en file d'attente. Entrée insère une nouvelle ligne.",
-        },
+        descriptions: en.settings.general.defaultSend.descriptions,
+        commandEnterDescriptions: en.settings.general.defaultSend.commandEnterDescriptions,
         options: {
           interrupt: "Interrompre",
           steer: "Réorienter",
@@ -2816,6 +2831,14 @@ export const fr: TranslationResources = {
       },
       updates: {
         label: "Mises à jour de l’application",
+        forkLabel: "Fork updates",
+        android: {
+          available: "Signed APK {{version}} is available.",
+          latest: "This device is up to date at {{version}}.",
+          unavailable: "Fork APK release status is unavailable.",
+          checkFailed: "Unable to check the fork APK release.",
+          download: "Download APK",
+        },
         readyToInstall: "Prête à installer : {{version}}",
         downloadTitle: "Télécharger la mise à jour de l’app de bureau",
         downloadMessage: "La mise à jour de Paseo sera téléchargée et installée sur cet ordinateur",
@@ -2833,6 +2856,22 @@ export const fr: TranslationResources = {
         checking: "Vérification…",
         alertTitle: "Erreur",
         alertMessage: "Impossible d’ouvrir la boîte de dialogue de confirmation de mise à jour.",
+        official: {
+          label: "Official Paseo",
+          checking: "Checking official releases...",
+          newerAvailable:
+            "This fork is based on {{baseVersion}}; official {{latestVersion}} is available.",
+          latest: "This fork is based on the latest official release, {{version}}.",
+          unavailable: "Official release status is unavailable.",
+          check: "Check official",
+          viewRelease: "View release",
+          switchTo: "Switch to {{version}}",
+          switching: "Switching...",
+          switchTitle: "Switch to official Paseo?",
+          switchMessage:
+            "This will stop running agents and terminal sessions, then replace this fork with the official build. Returning to the fork requires manually installing it from HamiltonHuaji/paseo Releases.",
+          switchConfirm: "Switch to official",
+        },
       },
     },
     appearance: {
@@ -2849,6 +2888,11 @@ export const fr: TranslationResources = {
           pureBlack: "Noir pur",
           auto: "Système",
         },
+      },
+      workspaceTabs: {
+        title: "Onglets de l’espace de travail",
+        description: "À gauche sur les volets larges ; en haut sur les volets étroits",
+        options: { top: "En haut", left: "À gauche" },
       },
       detailLevel: {
         title: "Niveau de détail",
@@ -3322,6 +3366,18 @@ export const fr: TranslationResources = {
           confirmMessage:
             "Le daemon va être mis à jour vers la dernière version puis redémarré. Les agents en cours seront brièvement interrompus.",
           updating: "Mise à jour…",
+          clientDownloadHint:
+            "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
+          managedHint:
+            "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          phaseUploading: "Sending package",
+          phaseVerifying: "Checking package",
+          clientDownloading: "Downloading on this computer",
+          cancelling: "Stopping update process…",
+          cancelled: "Update cancelled. You can retry.",
+          downloadOnHost: "Download on host",
+          downloadOnClient: "Download on this computer",
+          resumeUpload: "Resume upload",
           phaseStarting: "Préparation de la mise à jour…",
           phaseDownloading: "Téléchargement des paquets…",
           phaseInstalling: "Installation…",

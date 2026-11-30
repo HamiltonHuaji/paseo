@@ -1,3 +1,5 @@
+import { sessionCanvas } from "./session-canvas";
+import { heartbeatSettings } from "./heartbeat-settings";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -7,6 +9,17 @@ export const ar: TranslationResources = {
     empty: "لا توجد نتائج",
     failed: "فشل البحث: {{message}}",
   },
+  boardCanvas: {
+    zoomOut: "تصغير",
+    zoomIn: "تكبير",
+    zoomLevel: "التكبير: {{value}}",
+    zoomHint: "مرّر للتحريك · Ctrl+تمرير للتكبير",
+    actualSize: "الحجم الفعلي (100%)",
+    fitAll: "عرض الكل",
+    fitSelection: "عرض المحدد",
+  },
+  sessionCanvas: sessionCanvas["ar"],
+  heartbeats: heartbeatSettings["ar"],
   paneFind: {
     connectionFailure: "تعذر البحث في هذه المحادثة. تحقق من الاتصال بالمضيف وأعد المحاولة.",
     historyChangedFailure: "تغيّرت المحادثة أثناء البحث. أعد البحث.",
@@ -354,9 +367,14 @@ export const ar: TranslationResources = {
       copyMessage: "انسخ الرسالة",
       forkMenu: "تفريع الرسالة",
       turnStats: "إحصاءات الدور",
+      forkImplementationNative: "تفريع محادثة أصلي",
+      forkImplementationCopiedContext: "ينسخ سجل المحادثة",
       forkInNewTab: "تفريع في تبويب جديد",
       forkInNewWorkspace: "تفريع في مساحة عمل جديدة",
       forkUnavailable: "حدّث المضيف لاستخدام هذا.",
+      forkNativeUnavailable: "حدّث عميل Paseo والمضيف لتفريع محادثات Codex أصليًا.",
+      forkWaitForTurn: "انتظر حتى تنتهي الجولة الحالية قبل التفريع.",
+      forkSameHost: "يجب أن يبقى تفريع Codex الأصلي على المضيف المصدر.",
       forkMissingWorkspace: "هذا الوكيل ليس في مساحة عمل.",
       forkFailed: "فشل تفريع المحادثة",
       openFile: "افتح الملف",
@@ -457,6 +475,8 @@ export const ar: TranslationResources = {
       all: "الجميع",
     },
     status: {
+      importCopy: en.importSession.status.importCopy,
+      retryImport: en.importSession.status.retryImport,
       connectHost: "اتصل بمضيف لاستيراد الجلسات",
       updateHost: "قم بتحديث المضيف لاستيراد الجلسات.",
       noProviders: "لم يتم تمكين أي موفري خدمات قابلين للاستيراد.",
@@ -572,6 +592,7 @@ export const ar: TranslationResources = {
       },
       errors: {
         failedToListDirectory: "فشل في سرد ​​الدليل",
+        outsideWorkspace: "هذا الملف خارج شجرة ملفات مساحة العمل.",
         createFailed: "فشل إنشاء العنصر",
         renameFailed: "فشل إعادة تسمية العنصر",
         duplicateFailed: "فشل تكرار العنصر",
@@ -711,7 +732,10 @@ export const ar: TranslationResources = {
         copyAgentId: "نسخ معرف الوكيل",
         copyTerminalId: "نسخ معرف المحطة",
         copyFilePath: "Copy file path",
+        revealInExplorer: "إظهار في مستكشف الملفات",
         rename: "إعادة تسمية",
+        moveToStart: "نقل إلى الأعلى",
+        moveToEnd: "نقل إلى الأسفل",
         closeAbove: "إغلاق علامات التبويب أعلاه",
         closeBelow: "إغلاق علامات التبويب أدناه",
         closeLeft: "بالقرب من اليسار",
@@ -1595,6 +1619,7 @@ export const ar: TranslationResources = {
         idle: "لم يتم التحقق من حالة التحديث بعد.",
       },
       installError: "غير قادر على تثبيت تحديث تطبيق سطح المكتب.",
+      official: { switchFailed: "Unable to switch to the official Paseo build." },
       callout: {
         downloadingTitle: "جارٍ تنزيل التحديث",
         installingTitle: "تثبيت التحديث",
@@ -2141,6 +2166,7 @@ export const ar: TranslationResources = {
       parentAgent: "الوكيل الأصلي",
       openParent: "فتح الوكيل الأصلي",
     },
+    executionUnknown: "حالة التنفيذ غير معروفة",
     title: "الوكلاء الفرعيون",
     pillLabelOne: "وكيل فرعي واحد",
     pillLabelMany: "{{count}} وكلاء فرعيين",
@@ -2431,6 +2457,7 @@ export const ar: TranslationResources = {
     },
   },
   settings: {
+    skillRepos: en.settings.skillRepos,
     title: "إعدادات",
     loading: "جارٍ تحميل الإعدادات...",
     groups: {
@@ -2467,6 +2494,7 @@ export const ar: TranslationResources = {
       permissions: "الأذونات",
       diagnostics: "التشخيص",
       about: "عن",
+      skillRepositories: en.settings.sections.skillRepositories,
     },
     clientHosts: {
       title: "المضيفون المحفوظون",
@@ -2667,19 +2695,8 @@ export const ar: TranslationResources = {
       },
       defaultSend: {
         label: "إرسال افتراضي",
-        descriptions: {
-          interrupt:
-            "عند تشغيل الوكيل، يوقف Enter التشغيل. Command/Ctrl+Enter يضيف إلى قائمة الانتظار.",
-          steer:
-            "عند تشغيل الوكيل، يوجّه Enter الجولة النشطة. يضيف Command/Ctrl+Enter إلى قائمة الانتظار.",
-          queue: "عند تشغيل الوكيل، يضيف Enter إلى قائمة الانتظار. Command/Ctrl+Enter يرسل.",
-        },
-        commandEnterDescriptions: {
-          interrupt: "عند تشغيل الوكيل، يوقف {{modifier}}+Enter التشغيل. يُدرج Enter سطرًا جديدًا.",
-          steer: "عند تشغيل الوكيل، يوجّه {{modifier}}+Enter الجولة النشطة. يُدرج Enter سطرًا جديدًا.",
-          queue:
-            "عند تشغيل الوكيل، يضيف {{modifier}}+Enter إلى قائمة الانتظار. يُدرج Enter سطرًا جديدًا.",
-        },
+        descriptions: en.settings.general.defaultSend.descriptions,
+        commandEnterDescriptions: en.settings.general.defaultSend.commandEnterDescriptions,
         options: {
           interrupt: "مقاطعة",
           steer: "توجيه",
@@ -2787,6 +2804,14 @@ export const ar: TranslationResources = {
       },
       updates: {
         label: "تحديثات التطبيق",
+        forkLabel: "Fork updates",
+        android: {
+          available: "Signed APK {{version}} is available.",
+          latest: "This device is up to date at {{version}}.",
+          unavailable: "Fork APK release status is unavailable.",
+          checkFailed: "Unable to check the fork APK release.",
+          download: "Download APK",
+        },
         readyToInstall: "جاهز للتثبيت:{{version}}",
         downloadTitle: "تنزيل تحديث سطح المكتب",
         downloadMessage: "سيؤدي هذا إلى تنزيل تحديث Paseo وتثبيته على هذا الكمبيوتر",
@@ -2804,6 +2829,22 @@ export const ar: TranslationResources = {
         checking: "جارٍ التحقق...",
         alertTitle: "خطأ",
         alertMessage: "غير قادر على فتح مربع حوار تأكيد التحديث.",
+        official: {
+          label: "Official Paseo",
+          checking: "Checking official releases...",
+          newerAvailable:
+            "This fork is based on {{baseVersion}}; official {{latestVersion}} is available.",
+          latest: "This fork is based on the latest official release, {{version}}.",
+          unavailable: "Official release status is unavailable.",
+          check: "Check official",
+          viewRelease: "View release",
+          switchTo: "Switch to {{version}}",
+          switching: "Switching...",
+          switchTitle: "Switch to official Paseo?",
+          switchMessage:
+            "This will stop running agents and terminal sessions, then replace this fork with the official build. Returning to the fork requires manually installing it from HamiltonHuaji/paseo Releases.",
+          switchConfirm: "Switch to official",
+        },
       },
     },
     appearance: {
@@ -2820,6 +2861,11 @@ export const ar: TranslationResources = {
           pureBlack: "أسود خالص",
           auto: "نظام",
         },
+      },
+      workspaceTabs: {
+        title: "علامات تبويب مساحة العمل",
+        description: "يُستخدم الجانب الأيسر في الأجزاء العريضة؛ وتعود الأجزاء الضيقة إلى الأعلى",
+        options: { top: "أعلى", left: "اليسار" },
       },
       detailLevel: {
         title: "مستوى التفاصيل",
@@ -3281,6 +3327,18 @@ export const ar: TranslationResources = {
           confirmMessage:
             "This will update the daemon to the latest version and restart it. Running agents will be briefly interrupted.",
           updating: "Updating...",
+          clientDownloadHint:
+            "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
+          managedHint:
+            "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          phaseUploading: "Sending package",
+          phaseVerifying: "Checking package",
+          clientDownloading: "Downloading on this computer",
+          cancelling: "Stopping update process…",
+          cancelled: "Update cancelled. You can retry.",
+          downloadOnHost: "Download on host",
+          downloadOnClient: "Download on this computer",
+          resumeUpload: "Resume upload",
           phaseStarting: "Preparing update...",
           phaseDownloading: "Downloading packages...",
           phaseInstalling: "Installing...",

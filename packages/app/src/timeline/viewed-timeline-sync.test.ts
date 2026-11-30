@@ -935,7 +935,7 @@ test("overlapping sources deduplicate membership and retain open hidden chats", 
   world.expectNoPendingFetch();
 });
 
-test("failed timeline fetch does not schedule a retry", async () => {
+test("failed timeline fetch schedules a bounded retry", async () => {
   vi.useFakeTimers();
   const world = new TimelineWorld();
   world.sync.setConnected(true);
@@ -943,10 +943,12 @@ test("failed timeline fetch does not schedule a retry", async () => {
   (await world.nextMembership()).succeed();
   (await world.nextFetch("agent-a")).fail("unavailable");
   await world.nextError();
-  expect(vi.getTimerCount()).toBe(0);
+  expect(vi.getTimerCount()).toBe(1);
   await vi.advanceTimersByTimeAsync(120_000);
-  world.expectNoPendingFetch();
+  (await world.nextFetch("agent-a")).respond({ hasNewer: false });
   world.expectNoPendingMembership();
+  world.sync.dispose();
+  expect(vi.getTimerCount()).toBe(0);
   vi.useRealTimers();
 });
 

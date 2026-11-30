@@ -2,7 +2,14 @@ import {
   AdaptiveWorkspaceChrome,
   type WorkspaceCompactHeaderTabs,
 } from "./adaptive-workspace-chrome";
-import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
+import { WorksScreen } from "@/screens/works-screen";
+import { ExperimentsScreen } from "@/screens/experiments-screen";
+import { WorkspaceWorksButton } from "./workspace-works-button";
+import { WorkspaceExperimentsButton } from "./workspace-experiments-button";
+import type { ComponentProps } from "react";
+import { SessionCanvasScreen } from "@/screens/session-canvas/screen";
+import { WorkspaceSessionCanvasButton } from "./workspace-session-canvas-button";
+import { AgentHeartbeatsHost } from "@/components/schedules/agent-heartbeats-sheet";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   AssistantFileLinkResolverProvider,
@@ -1091,6 +1098,33 @@ function WorkspaceScreenContent({
   const workspaceDirectory = workspaceDescriptor?.workspaceDirectory || null;
   const isMissingWorkspaceDirectory = Boolean(workspaceDescriptor) && !workspaceDirectory;
   const [isImportSheetVisible, setIsImportSheetVisible] = useState(false);
+  const supportsSessionCanvas = useHostFeature(normalizedServerId, "sessionCanvas");
+  const [sessionCanvasOpen, setSessionCanvasOpen] = useState(false);
+  const [workSurface, setWorkSurface] = useState<"works" | "experiments" | null>(null);
+  const [openedWorkSurfaces, setOpenedWorkSurfaces] = useState({
+    works: false,
+    experiments: false,
+  });
+  const supportsWorks = useHostFeature(normalizedServerId, "works");
+  const supportsExperiments = useHostFeature(normalizedServerId, "experiments");
+  const toggleWorkSurface = useCallback((surface: "works" | "experiments") => {
+    setOpenedWorkSurfaces((current) => ({ ...current, [surface]: true }));
+    setWorkSurface((current) => (current === surface ? null : surface));
+  }, []);
+  const toggleWorks = useCallback(() => toggleWorkSurface("works"), [toggleWorkSurface]);
+  const toggleExperiments = useCallback(
+    () => toggleWorkSurface("experiments"),
+    [toggleWorkSurface],
+  );
+  const showWorkspace = useCallback(() => {
+    setSessionCanvasOpen(false);
+    setWorkSurface(null);
+  }, []);
+  const toggleSessionCanvas = useCallback(() => {
+    setWorkSurface(null);
+    setSessionCanvasOpen((open) => !open);
+  }, []);
+  useEffect(showWorkspace, [normalizedServerId, normalizedWorkspaceId, showWorkspace]);
   const canOpenImportSheet = [client, isConnected, workspaceDirectory].every(Boolean);
   const openImportSheet = useCallback(() => {
     setIsImportSheetVisible(true);
@@ -2163,6 +2197,25 @@ function WorkspaceScreenContent({
     [toast, t],
   );
 
+  const { revealDirectory, revealFile } = useFileExplorerActions({
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    workspaceRoot: workspaceDirectory,
+  });
+  const handleRevealFileInExplorer = useStableEvent(async (path: string) => {
+    if (!isMobile && isFocusModeEnabled) toggleFocusMode();
+    openExplorerSidebarView({
+      isCompact: isMobile,
+      workspaceKey: persistenceKey,
+      view: "files",
+    });
+    try {
+      await revealFile(path);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  });
+
   const handleCopyFilePath = useCallback(
     async (path: string) => {
       if (!path) return;
@@ -2218,18 +2271,7 @@ function WorkspaceScreenContent({
       toast.show(t("workspace.tabs.toasts.reloadingAgent"), { durationMs: null });
       try {
         await client.refreshAgent(agentId);
-        // Send the existing cursor so the server detects the new epoch and
-        // returns reset:true. Without a cursor, the server returns reset:false
-        // and the client takes the incremental path, where new-epoch rows are
-        // dropped against the stale cursor.
-        const sessionState = useSessionStore.getState().sessions[normalizedServerId];
-        const currentCursor = sessionState?.agentTimelineCursor.get(agentId);
-        await getHostRuntimeStore().fetchAgentTimeline(normalizedServerId, agentId, {
-          ...planTimelineTailFetch(),
-          ...(currentCursor
-            ? { cursor: { epoch: currentCursor.epoch, seq: currentCursor.endSeq } }
-            : {}),
-        });
+        getHostRuntimeStore().refreshAgentTimeline(normalizedServerId, agentId);
         toast.show(t("workspace.tabs.toasts.reloadedAgent"), { variant: "success" });
       } catch (error) {
         toast.error(
@@ -3151,6 +3193,54 @@ function WorkspaceScreenContent({
     [buildPaneContentModel],
   );
 
+  const buildCanvasConversation = useCallback(
+    (agentId: string, onClose: () => void) => {
+      const model = buildPaneContentModel({ tab: canvasSessionTab(agentId) });
+      const context = model.paneContextValue;
+      return {
+        ...model,
+        paneContextValue: {
+          ...context,
+          closeCurrentTab: onClose,
+          retargetCurrentTab: (target: Parameters<typeof context.openTab>[0]) => {
+            context.openTab(target);
+            showWorkspace();
+          },
+          openTargetToSide: context.openTargetToSide
+            ? (target: Parameters<typeof context.openTab>[0]) => {
+                context.openTargetToSide?.(target);
+                showWorkspace();
+              }
+            : undefined,
+          openTab: (...args: Parameters<typeof context.openTab>) => {
+            context.openTab(...args);
+            showWorkspace();
+          },
+          openPreferredTarget: (...args: Parameters<typeof context.openPreferredTarget>) => {
+            context.openPreferredTarget(...args);
+            showWorkspace();
+          },
+          openFileInWorkspace: (...args: Parameters<typeof context.openFileInWorkspace>) => {
+            context.openFileInWorkspace(...args);
+            showWorkspace();
+          },
+        },
+      };
+    },
+    [buildPaneContentModel, showWorkspace],
+  );
+  const renameCanvasSession = useCallback(
+    (agentId: string) => handleRenameTab(canvasSessionTab(agentId)),
+    [handleRenameTab],
+  );
+  const openCanvasSession = useCallback(
+    (agentId: string) => {
+      handleImportedAgent(agentId);
+      showWorkspace();
+    },
+    [handleImportedAgent, showWorkspace],
+  );
+
   const desktopTabRowItems = useMemo<WorkspaceDesktopTabRowItem[]>(
     () =>
       tabs.map((tab) => ({
@@ -3247,6 +3337,12 @@ function WorkspaceScreenContent({
     () => (
       <View style={styles.headerRight}>
         <PluginHeaderButtons serverId={normalizedServerId} workspaceId={normalizedWorkspaceId} />
+        <WorkspaceWorksButton visible={supportsWorks} onPress={toggleWorks} />
+        <WorkspaceExperimentsButton visible={supportsExperiments} onPress={toggleExperiments} />
+        <WorkspaceSessionCanvasButton
+          onPress={toggleSessionCanvas}
+          visible={supportsSessionCanvas}
+        />
         {workspaceDescriptor && workspaceDescriptor.scripts.length > 0 ? (
           <WorkspaceScriptsButton
             actions={scriptActions}
@@ -3286,6 +3382,12 @@ function WorkspaceScreenContent({
       handleOpenUrlInBrowserTab,
       explorerControls.headerAction,
       workspaceActionsInBar,
+      toggleSessionCanvas,
+      supportsWorks,
+      supportsExperiments,
+      toggleWorks,
+      toggleExperiments,
+      supportsSessionCanvas,
     ],
   );
 
@@ -3388,8 +3490,10 @@ function WorkspaceScreenContent({
       actions,
     }: WorkspaceCompactHeaderTabs) => {
       return (
-        <MobileWorkspaceTabSwitcher
-          paneId={actions.pane?.id}
+        <ReorderableMobileWorkspaceTabSwitcher
+          onReorderTabsInPane={handleReorderTabsInPane}
+          onRevealFileInExplorer={handleRevealFileInExplorer}
+          paneId={actions.pane?.id ?? focusedPaneId ?? undefined}
           tabs={headerTabs}
           activeTabKey={headerActiveTabKey}
           normalizedServerId={normalizedServerId}
@@ -3412,6 +3516,9 @@ function WorkspaceScreenContent({
       );
     },
     [
+      focusedPaneId,
+      handleReorderTabsInPane,
+      handleRevealFileInExplorer,
       normalizedServerId,
       normalizedWorkspaceId,
       handleSelectSwitcherTab,
@@ -3538,6 +3645,7 @@ function WorkspaceScreenContent({
         onCopyAgentId={handleCopyAgentId}
         onCopyTerminalId={handleCopyTerminalId}
         onCopyFilePath={handleCopyFilePath}
+        onRevealFileInExplorer={handleRevealFileInExplorer}
         onReloadAgent={handleReloadAgent}
         onRenameTab={handleRenameTab}
         onCloseTabsToLeft={handleCloseTabsToLeftInPane}
@@ -3574,6 +3682,7 @@ function WorkspaceScreenContent({
     handleCopyAgentId,
     handleCopyTerminalId,
     handleCopyFilePath,
+    handleRevealFileInExplorer,
     handleReloadAgent,
     handleRenameTab,
     handleCloseTabsToLeftInPane,
@@ -3660,6 +3769,7 @@ function WorkspaceScreenContent({
                 onCopyAgentId={handleCopyAgentId}
                 onCopyTerminalId={handleCopyTerminalId}
                 onCopyFilePath={handleCopyFilePath}
+                onRevealFileInExplorer={handleRevealFileInExplorer}
                 onReloadAgent={handleReloadAgent}
                 onRenameTab={handleRenameTab}
                 onCloseTabsToLeft={handleCloseTabsToLeft}
@@ -3702,6 +3812,7 @@ function WorkspaceScreenContent({
         onCopyAgentId={handleCopyAgentId}
         onCopyTerminalId={handleCopyTerminalId}
         onCopyFilePath={handleCopyFilePath}
+        onRevealFileInExplorer={handleRevealFileInExplorer}
         onReloadAgent={handleReloadAgent}
         onRenameTab={handleRenameTab}
         onCloseTabsToLeft={handleCloseTabsToLeftInPane}
@@ -3744,6 +3855,7 @@ function WorkspaceScreenContent({
     handleCopyAgentId,
     handleCopyTerminalId,
     handleCopyFilePath,
+    handleRevealFileInExplorer,
     handleReloadAgent,
     handleRenameTab,
     handleCloseTabsToLeftInPane,
@@ -3756,11 +3868,6 @@ function WorkspaceScreenContent({
     desktopFocusModeEnabled,
   ]);
 
-  const { revealDirectory } = useFileExplorerActions({
-    serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
-    workspaceRoot: workspaceDirectory,
-  });
   const openMarkdownFile = useStableEvent((location: WorkspaceFileLocation) => {
     handleOpenPreferredAssistantFile({ location, parentTabId: activeTabId });
   });
@@ -3833,6 +3940,7 @@ function WorkspaceScreenContent({
           </FloatingPanelPortalHostNameProvider>
           <FloatingPanelPortalHost name={workspaceFloatingPanelPortalHostName} />
         </WorkspacePanelSurface>
+        <AgentHeartbeatsHost serverId={normalizedServerId} active={isRouteFocused} />
         <ImportSessionSheet
           visible={isRouteFocused && isImportSheetVisible}
           client={client}
@@ -3852,6 +3960,52 @@ function WorkspaceScreenContent({
     </RenderProfile>
   );
 
+  const sessionSurface = (
+    <WorkspaceSessionsSwitcher
+      open={sessionCanvasOpen}
+      renderHeader={renderWorkspaceScreenHeader}
+      serverId={normalizedServerId}
+      workspaceId={normalizedWorkspaceId}
+      active={isRouteFocused}
+      buildConversation={buildCanvasConversation}
+      onRename={renameCanvasSession}
+      onOpen={openCanvasSession}
+      client={client}
+      workspaceRoot={workspaceDirectory ?? undefined}
+      onOpenWorkspaceFile={openMarkdownPath}
+      toast={toast}
+    >
+      {renderedWorkspaceScreen}
+    </WorkspaceSessionsSwitcher>
+  );
+
+  // eslint-disable-next-line react-perf/jsx-no-jsx-as-prop -- Composes mounted surfaces; this host is not memoized.
+  const workSurfaces = (
+    <WorkspaceWorkSurfacesSwitcher
+      surface={workSurface}
+      opened={openedWorkSurfaces}
+      serverId={normalizedServerId}
+      projectId={workspaceProjectId(workspaceDescriptor)}
+      active={isRouteFocused}
+      renderHeader={renderWorkspaceScreenHeader}
+    >
+      {sessionSurface}
+    </WorkspaceWorkSurfacesSwitcher>
+  );
+
+  const linkedWorkSurfaces = (
+    <WorkspaceLinkedSurfaces
+      workspace={workspaceDescriptor}
+      client={client}
+      serverId={normalizedServerId}
+      workspaceRoot={workspaceDirectory ?? undefined}
+      onOpenWorkspaceFile={openMarkdownPath}
+      onOpenBrowserUrl={handleOpenUrlInBrowserTab}
+      toast={toast}
+      content={workSurfaces}
+    />
+  );
+
   return (
     <PostRestoreOverlayShell
       isHoldingHandoff={isHoldingHandoff}
@@ -3859,19 +4013,36 @@ function WorkspaceScreenContent({
       workspaceKey={persistenceKey}
       sheetPaneHost={sheetPaneHost}
     >
-      <WorkspaceMarkdownLinks
-        workspace={workspaceDescriptor}
-        client={client}
-        serverId={normalizedServerId}
-        workspaceRoot={workspaceDirectory ?? undefined}
-        onOpenWorkspaceFile={openMarkdownPath}
-        onOpenBrowserUrl={handleOpenUrlInBrowserTab}
-        toast={toast}
-      >
-        {renderedWorkspaceScreen}
-      </WorkspaceMarkdownLinks>
+      {linkedWorkSurfaces}
     </PostRestoreOverlayShell>
   );
+}
+
+function WorkspaceLinkedSurfaces({
+  content,
+  ...props
+}: Omit<ComponentProps<typeof WorkspaceMarkdownLinks>, "children"> & { content: ReactNode }) {
+  return <WorkspaceMarkdownLinks {...props}>{content}</WorkspaceMarkdownLinks>;
+}
+
+function ReorderableMobileWorkspaceTabSwitcher({
+  onReorderTabsInPane,
+  ...props
+}: Omit<ComponentProps<typeof MobileWorkspaceTabSwitcher>, "onReorderTabs"> & {
+  onReorderTabsInPane: (paneId: string, tabIds: string[]) => void;
+}) {
+  const paneId = props.paneId;
+  const reorderTabs = useCallback(
+    (tabs: WorkspaceTabDescriptor[]) => {
+      if (paneId)
+        onReorderTabsInPane(
+          paneId,
+          tabs.map((tab) => tab.tabId),
+        );
+    },
+    [paneId, onReorderTabsInPane],
+  );
+  return <MobileWorkspaceTabSwitcher {...props} onReorderTabs={reorderTabs} />;
 }
 
 /** Keeps mounted workspace chrome hidden beneath the restoring gate during layout settle. */
@@ -3931,6 +4102,92 @@ function WorkspaceMarkdownLinks({
       </ForgeShorthandProvider>
     </AssistantFileLinkResolverProvider>
   );
+}
+
+function workspaceProjectId(workspace: WorkspaceDescriptor | null | undefined) {
+  return workspace?.projectId;
+}
+
+function WorkspaceWorkSurfacesSwitcher({
+  surface,
+  opened,
+  serverId,
+  projectId,
+  active,
+  renderHeader,
+  children,
+}: {
+  surface: "works" | "experiments" | null;
+  opened: { works: boolean; experiments: boolean };
+  serverId: string;
+  projectId?: string;
+  active: boolean;
+  renderHeader: () => ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <View style={[styles.container, surface !== null && { display: "none" }]}>{children}</View>
+      {projectId &&
+        (["works", "experiments"] as const).map((name) => {
+          if (!opened[name]) return null;
+          const Screen = name === "works" ? WorksScreen : ExperimentsScreen;
+          return (
+            <View key={name} style={[styles.container, surface !== name && { display: "none" }]}>
+              {renderHeader()}
+              <Screen
+                embedded
+                active={active && surface === name}
+                serverId={serverId}
+                projectId={projectId}
+              />
+            </View>
+          );
+        })}
+    </>
+  );
+}
+
+function WorkspaceSessionsSwitcher({
+  open,
+  children,
+  renderHeader,
+  client,
+  workspaceRoot,
+  onOpenWorkspaceFile,
+  toast,
+  ...canvas
+}: ComponentProps<typeof SessionCanvasScreen> &
+  Omit<ComponentProps<typeof AssistantFileLinkResolverProvider>, "serverId"> & {
+    open: boolean;
+    renderHeader: () => ReactNode;
+  }) {
+  return (
+    <AssistantFileLinkResolverProvider
+      client={client}
+      serverId={canvas.serverId}
+      workspaceRoot={workspaceRoot}
+      onOpenWorkspaceFile={onOpenWorkspaceFile}
+      toast={toast}
+    >
+      <View style={[styles.container, open && { display: "none" }]}>{children}</View>
+      {open ? (
+        <View style={styles.container}>
+          {renderHeader()}
+          <SessionCanvasScreen {...canvas} />
+        </View>
+      ) : null}
+    </AssistantFileLinkResolverProvider>
+  );
+}
+
+function canvasSessionTab(agentId: string): WorkspaceTabDescriptor {
+  return {
+    key: `agent_${agentId}`,
+    tabId: `agent_${agentId}`,
+    kind: "agent",
+    target: { kind: "agent", agentId },
+  };
 }
 
 const styles = StyleSheet.create((theme) => ({

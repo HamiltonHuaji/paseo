@@ -8,6 +8,8 @@ import {
   resolveDesktopDivisionLayout,
 } from "@/window-layout";
 import { AddHostProvider, AddHostFlowHost } from "@/hosts/add-host";
+import { useHostRegistryStatus } from "@/runtime/host-runtime";
+import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
@@ -20,6 +22,7 @@ import { LucideProvider } from "lucide-react-native";
 import * as Linking from "expo-linking";
 import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-router";
 import {
+  Fragment,
   createContext,
   type ReactNode,
   useCallback,
@@ -100,6 +103,8 @@ import { legacyFavoriteProfileMigration } from "@/agent-profiles/migration";
 import { listenToDesktopEvent } from "@/desktop/electron/events";
 import { updateDesktopWindowChrome } from "@/desktop/electron/window";
 import { getDesktopHost } from "@/desktop/host";
+import { syncViewerProxyHosts, updateViewerProxyRoute } from "@/viewers/proxy";
+import { resolveViewerConnection } from "@/viewers/connection";
 import { loadDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { RosettaCalloutSource } from "@/desktop/updates/rosetta-callout-source";
 import { UpdateCalloutSource } from "@/desktop/updates/update-callout-source";
@@ -209,6 +214,14 @@ function LegacyFavoriteProfileMigrationBootstrap({
 
 function HostSessionManager() {
   const hosts = useHosts();
+  const registryStatus = useHostRegistryStatus();
+
+  useEffect(() => {
+    if (registryStatus !== "ready") return;
+    void syncViewerProxyHosts(hosts.map((host) => host.serverId)).catch((error) => {
+      console.warn("[viewer-http] Failed to restore viewer proxies", error);
+    });
+  }, [hosts, registryStatus]);
 
   if (hosts.length === 0) {
     return null;
@@ -217,10 +230,38 @@ function HostSessionManager() {
   return (
     <>
       {hosts.map((daemon) => (
-        <ManagedDaemonSession key={daemon.serverId} daemon={daemon} />
+        <Fragment key={daemon.serverId}>
+          <ManagedDaemonSession daemon={daemon} />
+          <ViewerHttpRouteSync host={daemon} />
+        </Fragment>
       ))}
     </>
   );
+}
+
+function ViewerHttpRouteSync({ host }: { host: HostProfile }) {
+  const snapshot = useHostRuntimeSnapshot(host.serverId);
+  const activeConnection = host.connections.find(
+    (connection) => connection.id === snapshot?.activeConnectionId,
+  );
+
+  useEffect(() => {
+    const connection = resolveViewerConnection(activeConnection, host.password);
+    if (!connection) return;
+    void updateViewerProxyRoute({
+      serverId: host.serverId,
+      connection,
+      routeGeneration: snapshot?.clientGeneration,
+    }).catch((error) => console.warn("[viewer-http] Failed to update viewer route", error));
+  }, [
+    activeConnection,
+    host.serverId,
+    host.password,
+    snapshot?.clientGeneration,
+    snapshot?.connectionStatus,
+  ]);
+
+  return null;
 }
 
 export function useEarliestOnlineHostServerId(): string | null {
@@ -1047,7 +1088,9 @@ export default function RootLayout() {
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextState) => {
       if (nextState !== "active") {
-        void flushDraftPersistStorage();
+        void flushDraftPersistStorage().catch((error) => {
+          console.warn("[DraftStore] Background checkpoint failed; pending drafts retained", error);
+        });
       }
     });
     return () => subscription.remove();

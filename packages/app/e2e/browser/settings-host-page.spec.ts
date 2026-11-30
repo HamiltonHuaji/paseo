@@ -7,9 +7,10 @@ import { readFile, mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
+import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
-import { getE2EDaemonPort } from "../support/helpers/daemon-port";
+import { daemonWsRoutePattern, getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { TEST_HOST_LABEL } from "../support/helpers/daemon-registry";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { getServerId } from "../support/helpers/server-id";
@@ -48,6 +49,58 @@ import {
   setIdleAgentRelease,
 } from "../support/helpers/settings";
 
+async function showInstallingDaemonUpdate(page: Page, output: string): Promise<void> {
+  await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
+    const server = browser.connectToServer();
+    server.onMessage((frame) => {
+      if (typeof frame !== "string") {
+        browser.send(frame);
+        return;
+      }
+      const envelope = JSON.parse(frame);
+      if (
+        envelope.message?.type === "status" &&
+        envelope.message.payload?.status === "server_info"
+      ) {
+        envelope.message.payload.features = {
+          ...envelope.message.payload.features,
+          daemonUpdateControl: true,
+        };
+      }
+      browser.send(JSON.stringify(envelope));
+    });
+    browser.onMessage((frame) => {
+      const message = typeof frame === "string" ? JSON.parse(frame).message : null;
+      if (message?.type !== "daemon.update.status.request") {
+        server.send(frame);
+        return;
+      }
+      browser.send(
+        JSON.stringify({
+          type: "session",
+          message: {
+            type: "daemon.update.status.response",
+            payload: {
+              requestId: message.requestId,
+              job: {
+                id: "test-install",
+                status: "running",
+                phase: "installing",
+                startedAt: Date.now(),
+                updatedAt: Date.now(),
+                output,
+                error: null,
+                package: null,
+                receivedBytes: 0,
+              },
+            },
+          },
+        }),
+      );
+    });
+  });
+}
+
 test.describe("Settings host page", () => {
   test("visits host settings and opens the label editor", async ({ page }) => {
     const serverId = getServerId();
@@ -84,6 +137,37 @@ test.describe("Settings host page", () => {
     await test.step("settings sidebar exposes the flat App and Host section rows", async () => {
       await expectRetiredSidebarSectionsAbsent(page);
     });
+  });
+
+  test("the managed daemon update stays readable while installing in dark mode", async ({
+    page,
+  }, testInfo) => {
+    const output = "npm warn using --force Recommended protections disabled.";
+    await page.emulateMedia({ colorScheme: "dark" });
+    await showInstallingDaemonUpdate(page, output);
+
+    const serverId = getServerId();
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHost(page, serverId);
+    await openHostSection(page, serverId, "daemon");
+
+    const card = page.getByTestId("host-page-update-card");
+    const progress = card.getByTestId("host-page-update-progress");
+    const log = card.getByTestId("host-page-update-output");
+    await expect(progress).toHaveText("Installing...");
+    await expect(log).toHaveText(output);
+    await expect(card.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+
+    const titleColor = await card
+      .getByText("Update daemon", { exact: true })
+      .evaluate((element) => getComputedStyle(element).color);
+    const hintColor = await card
+      .getByText(/Updates keep running if you disconnect/)
+      .evaluate((element) => getComputedStyle(element).color);
+    await expect(progress).toHaveCSS("color", titleColor);
+    await expect(log).toHaveCSS("color", hintColor);
+    await card.screenshot({ path: testInfo.outputPath("daemon-update-installing-dark.png") });
   });
 
   test("a failed remote daemon update remains visible in the host UI", async ({

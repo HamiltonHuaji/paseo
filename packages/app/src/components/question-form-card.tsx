@@ -353,6 +353,10 @@ function QuestionOtherInput({
   );
 }
 
+function questionMarkdown(question: QuestionFormQuestion | undefined) {
+  return question?.question ?? "";
+}
+
 export function QuestionFormCard({
   permission,
   onRespond,
@@ -574,8 +578,8 @@ export function QuestionFormCard({
         onSelect={handleSelectQuestion}
       />
       <View style={styles.questionHeader}>
-        <View testID="question-form-current-question" style={styles.questionText}>
-          <MarkdownRenderer text={questions[resolvedActiveQuestionIndex].question} compact />
+        <View testID="question-form-current-question" style={styles.questionContent}>
+          <MarkdownRenderer text={questionMarkdown(activeQuestion)} compact />
         </View>
       </View>
 
@@ -677,7 +681,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[1],
     flex: 1,
   },
-  questionText: {
+  questionContent: {
     flex: 1,
   },
   optionsWrap: {
@@ -722,6 +726,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   optionTextBlock: {
     flex: 1,
+    minWidth: 0,
     gap: theme.spacing[1],
   },
   optionPreviewText: {

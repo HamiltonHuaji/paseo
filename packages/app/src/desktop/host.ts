@@ -1,7 +1,13 @@
+import type { DaemonPackageDownload, DaemonUpdatePackage } from "@getpaseo/protocol/daemon-updates";
 import { Platform } from "react-native";
 import { getElectronHost } from "@/desktop/electron/host";
 import type { BrowserKeyboardPolicy } from "@/keyboard";
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import type {
+  SkillRepositoryExecutorJobRequest,
+  SkillRepositoryExecutorJobResponse,
+  SkillRepositorySubscription,
+} from "@getpaseo/protocol/skill-repositories";
 
 type BrowserAutomationExecuteRequest = Extract<
   SessionOutboundMessage,
@@ -62,6 +68,50 @@ export interface DesktopNotificationBridge {
 
 export interface DesktopOpenerBridge {
   openUrl?: (url: string) => Promise<void>;
+}
+
+export type DesktopTunnelConnection =
+  | {
+      type: "relay";
+      relayEndpoint: string;
+      useTls?: boolean;
+      daemonPublicKeyB64: string;
+      password?: string;
+    }
+  | {
+      type: "directTcp";
+      endpoint: string;
+      useTls?: boolean;
+      password?: string;
+    };
+
+export interface DesktopTunnelBridge {
+  ensure?: (input: {
+    serverId: string;
+    connection: DesktopTunnelConnection;
+    target: { type: "tcp"; host: string; port: number } | { type: "service"; name: string };
+  }) => Promise<{ origin: string }>;
+  updateRoute?: (input: {
+    serverId: string;
+    connection: DesktopTunnelConnection;
+    target: { type: "tcp"; host: string; port: number } | { type: "service"; name: string };
+  }) => Promise<{ updated: boolean }>;
+}
+
+export interface DesktopViewerHttpBridge {
+  isReachable?: (origin: string) => Promise<boolean>;
+  getState?: () => Promise<unknown>;
+  syncHosts?: (serverIds: string[]) => Promise<void>;
+  ensure?: (input: {
+    serverId: string;
+    connection: DesktopTunnelConnection;
+    routeGeneration?: number;
+  }) => Promise<{ origin: string }>;
+  updateRoute?: (input: {
+    serverId: string;
+    connection: DesktopTunnelConnection;
+    routeGeneration?: number;
+  }) => Promise<{ updated: boolean }>;
 }
 
 export interface DesktopEditorTargetDescriptor {
@@ -224,7 +274,15 @@ export interface DesktopInvokeBridge {
   invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 }
 
+export interface DesktopDaemonPackageBridge {
+  prepare(serverId: string): Promise<DaemonUpdatePackage>;
+  status(serverId: string): Promise<DaemonPackageDownload | null>;
+  read(serverId: string, offset: number): Promise<string>;
+  cancel(serverId: string): Promise<void>;
+}
+
 export interface DesktopHostBridge {
+  daemonPackage?: DesktopDaemonPackageBridge;
   platform?: string;
   windowChromeMode?: string;
   browserHostLabel?: string;
@@ -237,10 +295,18 @@ export interface DesktopHostBridge {
   dialog?: DesktopDialogBridge;
   notification?: DesktopNotificationBridge;
   opener?: DesktopOpenerBridge;
+  tunnel?: DesktopTunnelBridge;
+  viewerHttp?: DesktopViewerHttpBridge;
   editor?: DesktopEditorBridge;
   webUtils?: DesktopWebUtilsBridge;
   menu?: DesktopMenuBridge;
   browser?: DesktopBrowserBridge;
+  skillRepositories?: {
+    execute: (input: {
+      job: SkillRepositoryExecutorJobRequest;
+      subscription: SkillRepositorySubscription;
+    }) => Promise<SkillRepositoryExecutorJobResponse["payload"]>;
+  };
 }
 
 declare global {
