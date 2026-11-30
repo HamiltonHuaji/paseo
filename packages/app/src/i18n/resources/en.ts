@@ -2912,10 +2912,12 @@ export const en = {
       defaultSend: {
         label: "Default send",
         descriptions: {
-          interrupt: "When the agent is running, Enter interrupts. Command/Ctrl+Enter queues.",
+          interrupt:
+            "Enter inserts a newline. Command/Ctrl+Enter sends; Tab queues while running. The send button interrupts an active turn.",
           steer:
-            "When the agent is running, Enter steers the active turn. Command/Ctrl+Enter queues.",
-          queue: "When the agent is running, Enter queues. Command/Ctrl+Enter submits.",
+            "Enter inserts a newline. Command/Ctrl+Enter sends; Tab queues while running. The send button steers the active turn.",
+          queue:
+            "Enter inserts a newline. Command/Ctrl+Enter sends; Tab queues while running. The send button queues during an active turn.",
         },
         commandEnterDescriptions: {
           interrupt:

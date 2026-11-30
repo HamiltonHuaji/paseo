@@ -23,6 +23,8 @@ private const val TERMINAL_INPUT_NATIVE_ID = "paseo-terminal-input"
 
 internal object HardwareKeyboard {
   var module: PaseoHardwareKeyboardModule? = null
+  @Volatile var submitEnabled = false
+  @Volatile var queueEnabled = false
   @Volatile var overlayKeys: Set<String> = emptySet()
   private val windows = mutableMapOf<Window, KeyboardWindowCallback>()
   val dispatcher = WindowKeyDispatcher<KeyEvent>()
@@ -44,7 +46,7 @@ internal object HardwareKeyboard {
     consumedPresses.clear()
   }
 
-  fun dispatch(event: KeyEvent, composing: Boolean, terminalFocused: Boolean): Boolean {
+  fun dispatch(event: KeyEvent, composing: Boolean, terminalFocused: Boolean, editableFocused: Boolean): Boolean {
     if (event.flags and KeyEvent.FLAG_SOFT_KEYBOARD != 0) return false
     if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
     val code = code(event.keyCode)
@@ -60,6 +62,18 @@ internal object HardwareKeyboard {
       named && (character == 0 || code == "Enter" || code == "Tab" || code == "Backspace") -> code
       character != 0 -> hardwareCharacterKey(character)
       else -> code
+    }
+    if (event.action == KeyEvent.ACTION_UP && consumedPresses.remove(event.keyCode)) return true
+    if (submitEnabled && editableFocused && !terminalFocused && !composing && !event.isShiftPressed && !event.isAltPressed) {
+      val submit = code == "Enter" && (event.isCtrlPressed || event.isMetaPressed)
+      val queue = queueEnabled && code == "Tab" && !event.isCtrlPressed && !event.isMetaPressed
+      if (submit || queue) {
+        consumedPresses.add(event.keyCode)
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+          module?.emitComposer(if (queue) "onHardwareKeyboardQueue" else "onHardwareKeyboardSubmit")
+        }
+        return true
+      }
     }
     module?.emit(mapOf(
       "key" to key, "code" to code,
@@ -123,7 +137,7 @@ private class KeyboardWindowCallback(private val window: Window, val previous: W
     val terminalFocused = focus?.getTag(R.id.view_tag_native_id) == TERMINAL_INPUT_NATIVE_ID
     return HardwareKeyboard.dispatcher.dispatch(
       event,
-      { HardwareKeyboard.dispatch(event, composing, terminalFocused) },
+      { HardwareKeyboard.dispatch(event, composing, terminalFocused, editable != null) },
       { previous.dispatchKeyEvent(event) },
     )
   }
@@ -147,7 +161,7 @@ class PaseoHardwareKeyboardModule : Module(), ExtraWindowEventListener, InputMan
   override fun onExtraWindowDestroy(window: Window) { HardwareKeyboard.release(window) }
   override fun definition() = ModuleDefinition {
     Name("PaseoHardwareKeyboard")
-    Events("onHardwareKeyboardShortcut", "onHardwareKeyboardPresenceChanged")
+    Events("onHardwareKeyboardShortcut", "onHardwareKeyboardPresenceChanged", "onHardwareKeyboardSubmit", "onHardwareKeyboardQueue")
     OnCreate {
       HardwareKeyboard.module = this@PaseoHardwareKeyboardModule
       val context = appContext.reactContext
@@ -168,13 +182,20 @@ class PaseoHardwareKeyboardModule : Module(), ExtraWindowEventListener, InputMan
       if (HardwareKeyboard.module === this@PaseoHardwareKeyboardModule) {
         HardwareKeyboard.module = null
         HardwareKeyboard.overlayKeys = emptySet()
+        HardwareKeyboard.submitEnabled = false
+        HardwareKeyboard.queueEnabled = false
         UiThreadUtil.runOnUiThread { if (HardwareKeyboard.module == null) HardwareKeyboard.releaseAll() }
       }
+    }
+    Function("setHardwareKeyboardSubmitEnabled") { enabled: Boolean, queueEnabled: Boolean ->
+      HardwareKeyboard.submitEnabled = enabled
+      HardwareKeyboard.queueEnabled = enabled && queueEnabled
     }
     Function("getHardwareKeyboardPresent") { keyboardPresent() }
     Function("setOverlayKeys") { keys: List<String> ->
       HardwareKeyboard.overlayKeys = keys.filter { it in setOf("Escape", "Enter", "ArrowUp", "ArrowDown") }.toSet()
     }
   }
+  internal fun emitComposer(name: String) { sendEvent(name, emptyMap<String, Any>()) }
   internal fun emit(event: Map<String, Any>) { sendEvent("onHardwareKeyboardShortcut", event) }
 }

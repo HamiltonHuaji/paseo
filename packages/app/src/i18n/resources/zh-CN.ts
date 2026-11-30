@@ -2744,9 +2744,9 @@ export const zhCN: TranslationResources = {
       defaultSend: {
         label: "默认发送",
         descriptions: {
-          interrupt: "Agent 运行时，Enter 会中断。Command/Ctrl+Enter 会排队。",
-          steer: "Agent 运行时，Enter 会引导当前回合。Command/Ctrl+Enter 会排队。",
-          queue: "Agent 运行时，Enter 会排队。Command/Ctrl+Enter 会提交。",
+          interrupt: "Enter 换行，Command/Ctrl+Enter 发送，运行中 Tab 排队。发送按钮中断当前回合。",
+          steer: "Enter 换行，Command/Ctrl+Enter 发送，运行中 Tab 排队。发送按钮引导当前回合。",
+          queue: "Enter 换行，Command/Ctrl+Enter 发送，运行中 Tab 排队。发送按钮在运行中排队。",
         },
         commandEnterDescriptions: {
           interrupt: "Agent 运行时，{{modifier}}+Enter 会中断。Enter 会插入换行。",

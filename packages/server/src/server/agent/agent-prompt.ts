@@ -43,6 +43,8 @@ export interface StartAgentRunOptions {
   runOptions?: AgentRunOptions;
   /** Ask the provider to deny permissions blocking this steer. */
   clearPendingPermissions?: boolean;
+  /** Wait for AgentManager's accepted-turn boundary instead of only creating its iterator. */
+  waitForStart?: boolean;
 }
 
 export type PromptDispatchDisposition = "out_of_band" | "steered" | "turn_started";
@@ -176,6 +178,7 @@ async function startAgentRunInner(
   promptStart: ForegroundPromptStart,
 ): Promise<PromptDispatchResult> {
   const snapshot = agentManager.getAgent(agentId);
+  const providerSessionId = snapshot?.persistence?.sessionId;
   const steered = options?.idleOnly
     ? null
     : await steerOrReplaceActiveRun(agentManager, agentId, prompt, options, promptStart);
@@ -193,12 +196,19 @@ async function startAgentRunInner(
     {
       agentId,
       provider: snapshot?.provider,
-      providerSessionId: snapshot?.persistence?.sessionId ?? undefined,
+      providerSessionId: providerSessionId,
       shouldReplace: replaced,
     },
     "agent.session.start_stream.iterator_returned",
   );
   options?.onDispatch?.("turn_started");
+  if (options?.waitForStart) {
+    const first = await iterator.next();
+    if (first.done || first.value.type !== "turn_started") {
+      await iterator.return(undefined);
+      throw new Error("The follow-up turn was not accepted");
+    }
+  }
   void (async () => {
     try {
       try {
@@ -217,7 +227,7 @@ async function startAgentRunInner(
         {
           agentId,
           provider: snapshot?.provider,
-          providerSessionId: snapshot?.persistence?.sessionId ?? undefined,
+          providerSessionId: providerSessionId,
         },
         "agent.session.iterator.drained",
       );
@@ -226,7 +236,7 @@ async function startAgentRunInner(
         {
           agentId,
           provider: snapshot?.provider,
-          providerSessionId: snapshot?.persistence?.sessionId ?? undefined,
+          providerSessionId: providerSessionId,
           err: error,
         },
         "agent.session.iterator.error",

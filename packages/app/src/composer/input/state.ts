@@ -175,6 +175,21 @@ export function resolveMessageInputEnterAction(
   return "default-send";
 }
 
+export type ComposerHardwareKeyAction = "submit" | "queue";
+
+export function resolveComposerHardwareKeyAction(input: {
+  key: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+}): ComposerHardwareKeyAction | null {
+  if (input.shiftKey || input.altKey) return null;
+  if (input.key === "Tab" && !input.metaKey && !input.ctrlKey) return "queue";
+  if (input.key === "Enter" && (input.metaKey || input.ctrlKey)) return "submit";
+  return null;
+}
+
 export function runMessageInputKeyboardAction(
   action: MessageInputKeyboardActionKind,
   actions: MessageInputKeyboardActions,

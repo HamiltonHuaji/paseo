@@ -2,6 +2,8 @@ import ExpoModulesCore
 import UIKit
 import GameController
 
+private let hardwareQueueEventName = "onHardwareKeyboardQueue"
+private var isHardwareQueueEnabled = false
 private let hardwareSubmitEventName = "onHardwareKeyboardSubmit"
 private let hardwareShortcutEventName = "onHardwareKeyboardShortcut"
 
@@ -73,7 +75,7 @@ public class PaseoHardwareKeyboardModule: Module {
   public func definition() -> ModuleDefinition {
     Name("PaseoHardwareKeyboard")
 
-    Events(hardwareSubmitEventName, hardwareShortcutEventName, "onHardwareKeyboardPresenceChanged")
+    Events(hardwareQueueEventName, hardwareSubmitEventName, hardwareShortcutEventName, "onHardwareKeyboardPresenceChanged")
 
     OnCreate {
       activeModule = self
@@ -86,9 +88,11 @@ public class PaseoHardwareKeyboardModule: Module {
 
     Function("getHardwareKeyboardPresent") { GCKeyboard.coalesced != nil }
 
-    Function("setHardwareKeyboardSubmitEnabled") { (enabled: Bool) in
+    Function("setHardwareKeyboardSubmitEnabled") { (enabled: Bool, queueEnabled: Bool) in
       DispatchQueue.main.async {
         isHardwareSubmitEnabled = enabled
+        isHardwareQueueEnabled = enabled && queueEnabled
+        UIMenuSystem.main.setNeedsRebuild()
       }
     }
 
@@ -122,6 +126,8 @@ public class PaseoHardwareKeyboardModule: Module {
   fileprivate func emitHardwareKeyboardSubmit() {
     sendEvent(hardwareSubmitEventName, [:])
   }
+
+  fileprivate func emitHardwareKeyboardQueue() { sendEvent(hardwareQueueEventName, [:]) }
 
   fileprivate func emitHardwareKeyboardPress(_ press: UIPress, isRepeat: Bool) {
     guard let key = press.key else { return }
@@ -180,10 +186,14 @@ public final class PaseoHardwareKeyboardWindow: UIWindow {
   }
   public override var keyCommands: [UIKeyCommand]? {
     var commands = super.keyCommands ?? []
-    if isHardwareSubmitEnabled && !isPlainReturnClaimed && !isComposingText()
-      && UIDevice.current.userInterfaceIdiom == .pad
-    {
-      commands.append(makeSubmitCommand())
+    if isHardwareSubmitEnabled && !isComposingText() {
+      commands.append(makeSubmitCommand(.command))
+      commands.append(makeSubmitCommand(.control))
+      if isHardwareQueueEnabled {
+        let queue = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleHardwareKeyboardQueue(_:)))
+        if #available(iOS 15.0, *) { queue.wantsPriorityOverSystemBehavior = true }
+        commands.append(queue)
+      }
     }
     if !isComposingText() {
       commands.append(contentsOf: overlayKeys.compactMap(makeShortcutCommand))
@@ -192,20 +202,10 @@ public final class PaseoHardwareKeyboardWindow: UIWindow {
     return commands
   }
 
-  /// Whether something registered has already asked for an unmodified Return.
-  ///
-  /// The submit command is registered for as long as the composer holds focus,
-  /// which includes while a picker is open over it. Registering both would put
-  /// two commands on one press, and the composer would win a press the picker
-  /// asked for — Enter would create the workspace instead of choosing a project.
-  private var isPlainReturnClaimed: Bool {
-    overlayKeys.contains("Enter")
-  }
-
-  private func makeSubmitCommand() -> UIKeyCommand {
+  private func makeSubmitCommand(_ modifiers: UIKeyModifierFlags) -> UIKeyCommand {
     let command = UIKeyCommand(
       input: "\r",
-      modifierFlags: [],
+      modifierFlags: modifiers,
       action: #selector(handleHardwareKeyboardSubmit(_:))
     )
     if #available(iOS 15.0, *) {
@@ -239,6 +239,12 @@ public final class PaseoHardwareKeyboardWindow: UIWindow {
       return
     }
     activeModule?.emitHardwareKeyboardSubmit()
+  }
+
+  @objc
+  private func handleHardwareKeyboardQueue(_ sender: UIKeyCommand) {
+    guard isHardwareQueueEnabled && canSubmitCurrentTextInput() else { return }
+    activeModule?.emitHardwareKeyboardQueue()
   }
 
   @objc

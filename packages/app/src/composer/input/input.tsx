@@ -50,7 +50,6 @@ import {
   resolveComposerLeadingEdge,
 } from "@/composer/input/toolbar-rails";
 import { ArrowUp, Mic, MicOff, CornerDownLeft, Plus, Square } from "lucide-react-native";
-import * as Haptics from "expo-haptics";
 import { useDictation } from "@/hooks/use-dictation";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { DictationOverlay } from "@/components/dictation-controls";
@@ -76,12 +75,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
-import { useIosHardwareKeyboardSubmit } from "@/hooks/use-ios-hardware-keyboard-submit";
+import { useHardwareKeyboardSubmit } from "@/hooks/use-hardware-keyboard-submit";
 import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
-import { isNative, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
@@ -101,7 +100,6 @@ const ComposerTextInput = withUnistyles(EditingTextInput, (theme) => ({
 }));
 import {
   resolveSendTooltipLabel,
-  resolveSubmitAccessibilityHint,
   resolveSubmitAccessibilityLabel,
   resolveVoiceAccessibilityLabel,
   resolveVoiceTooltipText,
@@ -109,23 +107,17 @@ import {
 import {
   applyDictationTranscript,
   computeCanStartDictation,
-  resolveAlternateSendAction,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
-  resolveMessageInputEnterAction,
   resolveRetainedSelection,
-  runAlternateSendAction,
+  resolveComposerHardwareKeyAction,
   runDefaultSendAction,
   runMessageInputKeyboardAction,
   stopRealtimeVoice,
 } from "./state";
 
-const DEFAULT_SEND_KEYS: ShortcutKey[][] = [["Enter"]];
-const MOD_ENTER_SEND_KEYS: ShortcutKey[][] = [["mod", "Enter"]];
-
-function resolveSendKeys(sendShortcut: SendShortcut): ShortcutKey[][] {
-  return sendShortcut === "mod-enter" ? MOD_ENTER_SEND_KEYS : DEFAULT_SEND_KEYS;
-}
+const DEFAULT_SEND_KEYS: ShortcutKey[][] = [["mod", "Enter"]];
+const QUEUE_KEYS: ShortcutKey[][] = [["Tab"]];
 const COMPOSER_INPUT_DATASET = { composerInput: "" } as const;
 
 export interface AttachmentMenuItem {
@@ -193,7 +185,7 @@ export interface MessageInputProps {
   voiceAgentId?: string;
   /** When true and there's sendable content, calls onQueue instead of onSubmit */
   isAgentRunning?: boolean;
-  /** Controls what the default send action (Enter, send button, dictation) does when the agent is
+  /** Controls what the default send action (send button, dictation) does when the agent is
    *  running. "interrupt" and "steer" send immediately, "queue" queues. Required so the default
    *  lives only in DEFAULT_CLIENT_SETTINGS. */
   defaultSendBehavior: "interrupt" | "steer" | "queue";
@@ -460,15 +452,13 @@ function SendButtonContent({
 interface DesktopKeyPressContext {
   onKeyPressCallback: ((event: ComposerKeyPressEvent) => boolean) | undefined;
   input: ComposerKeyPressEvent["input"];
-  submitOnEnter: boolean;
-  sendShortcut: SendShortcut;
   isAgentRunning: boolean;
   onQueue: ((payload: MessagePayload) => void) | undefined;
   isSubmitDisabled: boolean;
   isSubmitLoading: boolean;
   disabled: boolean;
-  handleAlternateSendAction: () => void;
-  handleDefaultSendAction: () => void;
+  handleQueueMessage: () => void;
+  handleSendMessage: () => void;
 }
 
 function handleDesktopKeyPressImpl(
@@ -489,26 +479,12 @@ function handleDesktopKeyPressImpl(
     if (handled) return;
   }
 
-  if (event.nativeEvent.key !== "Enter") return;
-
-  const action = resolveMessageInputEnterAction({
-    submitOnEnter: ctx.submitOnEnter,
-    sendShortcut: ctx.sendShortcut,
-    shiftKey: shiftKey ?? false,
-    metaKey: metaKey ?? false,
-    ctrlKey: ctrlKey ?? false,
-    isAgentRunning: ctx.isAgentRunning,
-    onQueue: ctx.onQueue,
-  });
-  if (action === null) return;
-
-  if (ctx.isSubmitDisabled || ctx.isSubmitLoading || ctx.disabled) return;
+  const action = resolveComposerHardwareKeyAction(event.nativeEvent);
+  if (!action || ctx.isSubmitDisabled || ctx.isSubmitLoading || ctx.disabled) return;
+  if (action === "queue" && (!ctx.isAgentRunning || !ctx.onQueue)) return;
   event.preventDefault();
-  if (action === "alternate-send") {
-    ctx.handleAlternateSendAction();
-    return;
-  }
-  ctx.handleDefaultSendAction();
+  if (action === "queue") ctx.handleQueueMessage();
+  else ctx.handleSendMessage();
 }
 
 function getTextInputNativeElement(current: ComposerTextInputHandle | null): HTMLElement | null {
@@ -855,10 +831,8 @@ function SendButtonTooltip({
   canPressLoadingButton,
   onSubmitLoadingPress,
   onDefaultSendAction,
-  onLongPressSend,
   isSendButtonDisabled,
   submitAccessibilityLabel,
-  submitAccessibilityHint,
   sendButtonCombinedStyle,
   isSubmitLoading,
   submitIcon,
@@ -872,10 +846,8 @@ function SendButtonTooltip({
   canPressLoadingButton: boolean;
   onSubmitLoadingPress: (() => void) | undefined;
   onDefaultSendAction: () => void;
-  onLongPressSend: () => void;
   isSendButtonDisabled: boolean;
   submitAccessibilityLabel: string;
-  submitAccessibilityHint: string | undefined;
   sendButtonCombinedStyle: React.ComponentProps<typeof TooltipTrigger>["style"];
   isSubmitLoading: boolean;
   submitIcon: "arrow" | "return";
@@ -890,10 +862,8 @@ function SendButtonTooltip({
     <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger
         onPress={canPressLoadingButton ? onSubmitLoadingPress : onDefaultSendAction}
-        onLongPress={canPressLoadingButton ? undefined : onLongPressSend}
         disabled={isSendButtonDisabled}
         accessibilityLabel={submitAccessibilityLabel}
-        accessibilityHint={submitAccessibilityHint}
         accessibilityRole="button"
         testID={submitButtonTestID}
         style={sendButtonCombinedStyle}
@@ -1336,7 +1306,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       voiceAgentId,
       isAgentRunning,
       defaultSendBehavior,
-      sendShortcut,
       onQueue,
       onSubmitLoadingPress,
       onKeyPressCallback,
@@ -1844,29 +1813,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       }
     }, [defaultSendBehavior, isAgentRunning, onQueue, handleQueueMessage, handleSendMessage]);
 
-    const handleAlternateSendAction = useCallback(() => {
-      runAlternateSendAction({
-        defaultSendBehavior,
-        isAgentRunning,
-        onQueue,
-        handleSendMessage,
-        handleQueueMessage,
-      });
-    }, [defaultSendBehavior, isAgentRunning, handleSendMessage, handleQueueMessage, onQueue]);
-
-    const alternateSendAction = resolveAlternateSendAction({
-      defaultSendBehavior,
-      isAgentRunning,
-      onQueue,
-    });
-
-    const handleLongPressSend = useCallback(() => {
-      if (alternateSendAction && isNative) {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      }
-      handleAlternateSendAction();
-    }, [alternateSendAction, handleAlternateSendAction]);
-
     usePasteEffect({
       textarea: webTextArea,
       isConnected,
@@ -1887,7 +1833,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
 
     const shouldHandleWebKeyPress = isWeb;
-    const shouldSubmitOnEnter = isWeb && !isCompact;
 
     const handleDesktopKeyPress = useCallback(
       (event: WebTextInputKeyPressEvent) => {
@@ -1899,29 +1844,25 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             valueRef.current,
             selectionRef.current,
           ),
-          submitOnEnter: shouldSubmitOnEnter,
-          sendShortcut,
           isAgentRunning,
           onQueue,
           isSubmitDisabled,
           isSubmitLoading,
           disabled,
-          handleAlternateSendAction,
-          handleDefaultSendAction,
+          handleQueueMessage,
+          handleSendMessage,
         });
       },
       [
         shouldHandleWebKeyPress,
         onKeyPressCallback,
-        shouldSubmitOnEnter,
-        sendShortcut,
         isAgentRunning,
         onQueue,
         isSubmitDisabled,
         isSubmitLoading,
         disabled,
-        handleAlternateSendAction,
-        handleDefaultSendAction,
+        handleQueueMessage,
+        handleSendMessage,
       ],
     );
 
@@ -1945,9 +1886,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         defaultSendBehavior,
         isAgentRunning,
       });
-    useIosHardwareKeyboardSubmit({
-      isEnabled: isInputFocused && !isSendButtonDisabled,
-      onSubmit: handleDefaultSendAction,
+    useHardwareKeyboardSubmit({
+      isEnabled: isInputFocused && !disabled && !isSubmitDisabled && !isSubmitLoading,
+      queueEnabled: isAgentRunning && Boolean(onQueue),
+      onSubmit: handleSendMessage,
+      onQueue: () => {
+        if (isAgentRunning) handleQueueMessage();
+      },
     });
     const submitAccessibilityLabel = resolveSubmitAccessibilityLabel({
       submitButtonAccessibilityLabel,
@@ -1955,11 +1900,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       defaultActionQueues,
       defaultSendBehavior,
       isAgentRunning,
-      t,
-    });
-    const submitAccessibilityHint = resolveSubmitAccessibilityHint({
-      canPressLoadingButton,
-      alternateSendAction,
       t,
     });
 
@@ -2128,17 +2068,15 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           canPressLoadingButton={canPressLoadingButton}
           onSubmitLoadingPress={onSubmitLoadingPress}
           onDefaultSendAction={handleDefaultSendAction}
-          onLongPressSend={handleLongPressSend}
           isSendButtonDisabled={isPresentedSendDisabled}
           submitAccessibilityLabel={submitAccessibilityLabel}
-          submitAccessibilityHint={submitAccessibilityHint}
           sendButtonCombinedStyle={sendButtonCombinedStyle}
           isSubmitLoading={isSubmitLoading}
           submitIcon={submitIcon}
           submitLabel={submitLabel}
           submitButtonTestID={submitButtonTestID}
           glyph={toolbarGlyph}
-          sendKeys={resolveSendKeys(sendShortcut)}
+          sendKeys={defaultActionQueues ? QUEUE_KEYS : DEFAULT_SEND_KEYS}
           sendTooltipLabel={sendTooltipLabel}
         />
       ),
@@ -2149,18 +2087,16 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         canPressLoadingButton,
         onSubmitLoadingPress,
         handleDefaultSendAction,
-        handleLongPressSend,
         isPresentedSendDisabled,
         submitAccessibilityLabel,
-        submitAccessibilityHint,
         sendButtonCombinedStyle,
         isSubmitLoading,
         submitIcon,
         submitLabel,
         submitButtonTestID,
         toolbarGlyph,
-        sendShortcut,
         sendTooltipLabel,
+        defaultActionQueues,
       ],
     );
     const textSurface = useMemo(
