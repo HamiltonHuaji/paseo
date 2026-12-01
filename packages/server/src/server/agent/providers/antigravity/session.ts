@@ -31,6 +31,7 @@ import {
 } from "./configuration.js";
 import {
   AntigravityHistoryReader,
+  HISTORY_PAGE_SIZE,
   indexedSteps,
   messageId,
   readState,
@@ -111,8 +112,11 @@ export class AntigravitySession implements AgentSession {
   private readonly permissions = new Map<string, PendingInteraction>();
   private readonly children = new Set<string>();
   private readonly background = new Map<number, AgentBackgroundWorkInput>();
+  private readonly backgroundToolCallIds = new Map<number, string>();
   private pendingWakeups = 0;
   private reconcilingPending = false;
+  private reconcilingStepsToken: symbol | null = null;
+  private readonly pendingReconcileIndices = new Set<number>();
 
   constructor(private readonly options: SessionOptions) {
     this.handle = structuredClone(options.handle);
@@ -423,7 +427,7 @@ export class AntigravitySession implements AgentSession {
         conversationId,
         subscriberId: randomUUID(),
         disableRehydration: true,
-        initialStepsPageBounds: { startIndex: -50 },
+        initialStepsPageBounds: { startIndex: -HISTORY_PAGE_SIZE },
         trajectoryVerbosity: "CLIENT_TRAJECTORY_VERBOSITY_FULL",
       },
       schema: StateResponse,
@@ -432,7 +436,7 @@ export class AntigravitySession implements AgentSession {
     for await (const { update } of stream) {
       if (update.conversationId !== conversationId)
         throw new Error("Native subscription changed conversation");
-      if (!child) this.updateState(update);
+      const completedBackground = child ? null : this.updateState(update);
       for (const { index, step } of indexedSteps(update)) {
         this.observeStep(update, index, step, cache.get(index), child);
         cache.set(index, step);
@@ -447,11 +451,14 @@ export class AntigravitySession implements AgentSession {
             status: update.fullyIdle ? "completed" : "running",
           },
         });
-      else this.finishIfIdle();
+      else {
+        if (completedBackground) this.reconcileCompletedBackground(completedBackground);
+        this.finishIfIdle();
+      }
     }
     if (!this.observerAbort.signal.aborted) throw new Error("Antigravity state subscription ended");
   }
-  private updateState(update: NativeState): void {
+  private updateState(update: NativeState): RemovedBackgroundWork | null {
     if (
       update.executableStatus === "CASCADE_RUN_STATUS_RUNNING" ||
       update.executorLoopStatus === "CASCADE_RUN_STATUS_RUNNING"
@@ -473,36 +480,90 @@ export class AntigravitySession implements AgentSession {
     if (update.pendingAgentMessagesUpdate)
       this.pendingWakeups = update.pendingAgentMessagesUpdate.totalLength;
     else if (update.fullyIdle === true) this.pendingWakeups = 0;
-    this.updateBackground(update);
+    return this.updateBackground(update);
   }
 
-  private updateBackground(update: NativeState): void {
+  private updateBackground(update: NativeState): RemovedBackgroundWork | null {
     const tasks = update.backgroundTasksUpdate;
     if (!tasks) {
       // A native fully-idle snapshot can omit empty collections. Do not keep
       // an older pending task/message count alive after that authoritative idle.
       if (update.fullyIdle === true && this.background.size) {
+        const removed = {
+          taskIds: new Set([...this.background.values()].map((item) => item.id)),
+          toolCallIds: new Set(this.backgroundToolCallIds.values()),
+        };
         this.background.clear();
+        this.backgroundToolCallIds.clear();
         this.emit({ type: "background_work", provider: this.provider, items: [] });
+        return removed;
       }
-      return;
+      return null;
     }
-    for (const index of this.background.keys())
-      if (index >= tasks.totalLength) this.background.delete(index);
+    const previousTaskIds = new Set([...this.background.values()].map((item) => item.id));
+    const previousToolCallIds = new Set(this.backgroundToolCallIds.values());
+    for (const index of this.background.keys()) {
+      if (index >= tasks.totalLength) {
+        this.background.delete(index);
+        this.backgroundToolCallIds.delete(index);
+      }
+    }
     for (let offset = 0; offset < tasks.indices.length; offset++) {
-      const task = tasks.backgroundTasks[offset]?.taskSnapshot;
+      const entry = tasks.backgroundTasks[offset];
+      const task = entry?.taskSnapshot;
       if (!task?.taskId) continue;
-      this.background.set(tasks.indices[offset]!, {
+      const slot = tasks.indices[offset]!;
+      this.background.set(slot, {
         id: task.taskId,
         kind: task.toolName ?? "task",
         description: task.description ?? task.toolSummary ?? null,
       });
+      const toolCallId = entry?.step?.metadata?.toolCall?.id;
+      if (toolCallId) this.backgroundToolCallIds.set(slot, toolCallId);
+      else this.backgroundToolCallIds.delete(slot);
     }
     this.emit({
       type: "background_work",
       provider: this.provider,
       items: [...this.background.values()],
     });
+    const activeTaskIds = new Set([...this.background.values()].map((item) => item.id));
+    const activeToolCallIds = new Set(this.backgroundToolCallIds.values());
+    const removedTaskIds = new Set([...previousTaskIds].filter((id) => !activeTaskIds.has(id)));
+    const removedToolCallIds = new Set(
+      [...previousToolCallIds].filter((id) => !activeToolCallIds.has(id)),
+    );
+    return removedTaskIds.size || removedToolCallIds.size
+      ? { taskIds: removedTaskIds, toolCallIds: removedToolCallIds }
+      : null;
+  }
+  private isActiveBackgroundStep(step: NativeStep): boolean {
+    const taskId = step.taskDetails?.id;
+    if (taskId) {
+      for (const item of this.background.values()) {
+        if (item.id === taskId) return true;
+      }
+    }
+    const toolCallId = step.metadata?.toolCall?.id;
+    if (toolCallId) {
+      for (const activeToolCallId of this.backgroundToolCallIds.values()) {
+        if (activeToolCallId === toolCallId) return true;
+      }
+    }
+    return false;
+  }
+  private reconcileCompletedBackground(removed: RemovedBackgroundWork): void {
+    const staleIndices: number[] = [];
+    for (const [index, step] of this.steps) {
+      if (isTerminal(step)) continue;
+      const matchesTask =
+        step.taskDetails?.id !== undefined && removed.taskIds.has(step.taskDetails.id);
+      const matchesCall =
+        step.metadata?.toolCall?.id !== undefined &&
+        removed.toolCallIds.has(step.metadata.toolCall.id);
+      if (matchesTask || matchesCall) staleIndices.push(index);
+    }
+    if (staleIndices.length) this.reconcileNonTerminalSteps(staleIndices);
   }
   private observeStep(
     state: NativeState,
@@ -599,20 +660,27 @@ export class AntigravitySession implements AgentSession {
     }
     const added = [...this.steps]
       .filter(([index]) => index >= turn.initialLength)
-      .sort(([left], [right]) => left - right)
-      .map(([, step]) => step);
+      .sort(([left], [right]) => left - right);
     const received = added.filter(
-      (step) =>
+      ([, step]) =>
         step.userInput?.clientMessageId && turn.inputIds.has(step.userInput.clientMessageId),
     );
     if (
       received.length < turn.inputIds.size ||
-      (!turn.observedRunning && !added.some((step) => !step.userInput)) ||
-      added.some((step) => !isTerminal(step))
+      (!turn.observedRunning && !added.some(([, step]) => !step.userInput))
     )
       return;
+    const blocking = added.filter(
+      ([, step]) => !isTerminal(step) && !this.isActiveBackgroundStep(step),
+    );
+    if (blocking.length > 0) {
+      // StreamAgentStateUpdates only tracks a sliding tail window of HISTORY_PAGE_SIZE steps.
+      // Steps that finish after sliding behind that window never receive a live terminal update.
+      this.reconcileNonTerminalSteps(blocking.map(([index]) => index));
+      return;
+    }
     // A failed tool can be followed by a successful recovery in the same turn.
-    const last = added.at(-1);
+    const last = added.at(-1)?.[1];
     const error = last && nativeError(last);
     if (error && !turn.canceling) {
       this.failTurn(new Error(error));
@@ -660,6 +728,130 @@ export class AntigravitySession implements AgentSession {
         this.reconcilingPending = false;
       }
     })();
+  }
+  private reconcileNonTerminalSteps(indices: number[]): void {
+    if (this.closing || this.closed || this.transitioning || indices.length === 0) return;
+    for (const index of indices) this.pendingReconcileIndices.add(index);
+    if (this.reconcilingStepsToken) return;
+    const token = Symbol("reconcile-steps");
+    this.reconcilingStepsToken = token;
+    const conversationId = this.id;
+    void (async () => {
+      let madeProgress = false;
+      try {
+        let retryAttempt = 0;
+        while (this.pendingReconcileIndices.size > 0) {
+          if (!this.canContinueReconcile(conversationId)) return;
+          const batch = this.drainNonTerminalBatch();
+          if (batch.length === 0) break;
+          const outcome = await this.reconcileStepBatch(conversationId, batch);
+          if (outcome.aborted) return;
+          if (outcome.updated) {
+            madeProgress = true;
+            retryAttempt = 0;
+          }
+          if (!this.shouldRetryReconcile(outcome, retryAttempt)) continue;
+          retryAttempt += 1;
+          for (const index of outcome.remaining) this.pendingReconcileIndices.add(index);
+          try {
+            await delay(250 * retryAttempt, undefined, { signal: this.observerAbort.signal });
+          } catch {
+            return;
+          }
+        }
+      } finally {
+        if (this.reconcilingStepsToken === token) this.reconcilingStepsToken = null;
+      }
+      if (madeProgress && this.canContinueReconcile(conversationId)) this.finishIfIdle();
+    })();
+  }
+  private canContinueReconcile(conversationId: string): boolean {
+    return (
+      !this.closing &&
+      !this.closed &&
+      !this.transitioning &&
+      this.id === conversationId &&
+      !this.observerAbort.signal.aborted
+    );
+  }
+  private drainNonTerminalBatch(): number[] {
+    const batch = [...this.pendingReconcileIndices]
+      .filter((index) => {
+        const current = this.steps.get(index);
+        return current !== undefined && !isTerminal(current);
+      })
+      .sort((left, right) => left - right);
+    this.pendingReconcileIndices.clear();
+    return batch;
+  }
+  private shouldRetryReconcile(
+    outcome: { failed: boolean; outOfWindowPending: boolean; remaining: number[] },
+    retryAttempt: number,
+  ): boolean {
+    if (retryAttempt >= 3 || outcome.remaining.length === 0 || !foregroundIdle(this.state))
+      return false;
+    return outcome.failed || outcome.outOfWindowPending;
+  }
+  private async reconcileStepBatch(
+    conversationId: string,
+    batch: number[],
+  ): Promise<{
+    aborted: boolean;
+    updated: boolean;
+    failed: boolean;
+    outOfWindowPending: boolean;
+    remaining: number[];
+  }> {
+    let updated = false;
+    let failed = false;
+    let outOfWindowPending = false;
+    const totalLength = this.state.mainTrajectoryUpdate?.stepsUpdate?.totalLength ?? 0;
+    const windowStart = Math.max(0, totalLength - HISTORY_PAGE_SIZE);
+    for (const range of stepRanges(batch)) {
+      let snapshot: NativeState;
+      try {
+        snapshot = await readState(this.hub.rpc, conversationId, range, this.observerAbort.signal);
+      } catch {
+        failed = true;
+        continue;
+      }
+      if (!this.canContinueReconcile(conversationId))
+        return { aborted: true, updated, failed, outOfWindowPending, remaining: [] };
+      const applied = this.applyReconciledSnapshot(snapshot, windowStart);
+      if (applied.aborted)
+        return { aborted: true, updated, failed, outOfWindowPending, remaining: [] };
+      if (applied.updated) updated = true;
+      if (applied.outOfWindowPending) outOfWindowPending = true;
+    }
+    const remaining = batch.filter((index) => {
+      const current = this.steps.get(index);
+      return current !== undefined && !isTerminal(current) && !this.isActiveBackgroundStep(current);
+    });
+    return { aborted: false, updated, failed, outOfWindowPending, remaining };
+  }
+  private applyReconciledSnapshot(
+    snapshot: NativeState,
+    windowStart: number,
+  ): { aborted: boolean; updated: boolean; outOfWindowPending: boolean } {
+    let updated = false;
+    let outOfWindowPending = false;
+    for (const { index, step } of indexedSteps(snapshot)) {
+      const current = this.steps.get(index);
+      if (!current || isTerminal(current)) continue;
+      if (isTerminal(step)) {
+        try {
+          this.observeStep(snapshot, index, step, current, false);
+        } catch (error) {
+          this.observerFailed(error);
+          return { aborted: true, updated, outOfWindowPending };
+        }
+        this.steps.set(index, step);
+        updated = true;
+      } else if (index < windowStart && snapshot.fullyIdle === true) {
+        outOfWindowPending = true;
+      }
+    }
+    return { aborted: false, updated, outOfWindowPending };
   }
   private failTurn(error: Error): void {
     const turn = this.active;
@@ -946,6 +1138,9 @@ export class AntigravitySession implements AgentSession {
     this.children.clear();
     this.permissions.clear();
     this.background.clear();
+    this.backgroundToolCallIds.clear();
+    this.pendingReconcileIndices.clear();
+    this.reconcilingStepsToken = null;
     this.pendingWakeups = 0;
     try {
       await this.initialize();
@@ -959,12 +1154,33 @@ export class AntigravitySession implements AgentSession {
       this.children.clear();
       this.permissions.clear();
       this.background.clear();
+      this.backgroundToolCallIds.clear();
+      this.pendingReconcileIndices.clear();
+      this.reconcilingStepsToken = null;
       this.pendingWakeups = 0;
       await this.initialize();
       this.transitioning = false;
       throw error;
     }
   }
+}
+
+interface RemovedBackgroundWork {
+  taskIds: Set<string>;
+  toolCallIds: Set<string>;
+}
+
+function stepRanges(indices: number[]): Array<{ startIndex: number; endIndexExclusive: number }> {
+  const ranges: Array<{ startIndex: number; endIndexExclusive: number }> = [];
+  for (const index of indices) {
+    const current = ranges.at(-1);
+    if (current && index - current.startIndex < HISTORY_PAGE_SIZE) {
+      current.endIndexExclusive = Math.max(current.endIndexExclusive, index + 1);
+    } else {
+      ranges.push({ startIndex: index, endIndexExclusive: index + 1 });
+    }
+  }
+  return ranges;
 }
 
 function incrementalItems(

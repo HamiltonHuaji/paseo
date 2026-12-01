@@ -566,6 +566,236 @@ describe("native Antigravity input and runtime", () => {
     expect(session.hasPendingWakeup()).toBe(true);
   });
 
+  it("reconciles a non-terminal step that slid out of the 50-step stream window", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const result = session.run("Install workspace dependencies");
+    await vi.waitFor(() => expect(runtime.sendCount).toBe(1));
+
+    const bgStepIndex = runtime.steps.length;
+    runtime.steps.push({
+      type: "CORTEX_STEP_TYPE_GENERIC",
+      status: "CORTEX_STEP_STATUS_RUNNING",
+      metadata: {
+        createdAt: new Date().toISOString(),
+        toolCall: {
+          id: "call-install",
+          name: "run_command",
+          argumentsJson: '{"CommandLine":"npm install"}',
+        },
+      },
+      taskDetails: { id: "conv/task-install" },
+    });
+    runtime.broadcast();
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          item: expect.objectContaining({
+            type: "tool_call",
+            callId: "call-install",
+            status: "running",
+          }),
+        }),
+      ),
+    );
+
+    // Push >50 more steps so bgStepIndex slides outside the 50-step live tail window.
+    for (let i = 0; i < 62; i++) {
+      runtime.steps.push({
+        type: "CORTEX_STEP_TYPE_GENERIC",
+        status: "CORTEX_STEP_STATUS_DONE",
+        metadata: {
+          createdAt: new Date().toISOString(),
+          toolCall: { id: `call-mid-${i}`, name: "read_file", argumentsJson: "{}" },
+        },
+      });
+    }
+    runtime.broadcast();
+
+    // The background step now finishes on the Hub, outside the 50-step live window.
+    runtime.steps[bgStepIndex] = {
+      ...runtime.steps[bgStepIndex]!,
+      status: "CORTEX_STEP_STATUS_DONE",
+    };
+    runtime.complete("Install and follow-up work finished");
+
+    await expect(result).resolves.toMatchObject({
+      finalText: "Install and follow-up work finished",
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({
+          type: "tool_call",
+          callId: "call-install",
+          status: "completed",
+        }),
+      }),
+    );
+    expect(await session.canStopRuntime()).toBe(true);
+  });
+
+  it("finishes foreground turn while a background tool step stays running and reconciles it after completion", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const result = session.run("Start a long background command");
+    await vi.waitFor(() => expect(runtime.sendCount).toBe(1));
+
+    const bgStepIndex = runtime.steps.length;
+    runtime.steps.push({
+      type: "CORTEX_STEP_TYPE_GENERIC",
+      status: "CORTEX_STEP_STATUS_RUNNING",
+      metadata: {
+        createdAt: new Date().toISOString(),
+        toolCall: {
+          id: "call-bg",
+          name: "run_command",
+          argumentsJson: '{"CommandLine":"sleep 60"}',
+        },
+      },
+      taskDetails: { id: "bg-task-live" },
+    });
+    runtime.steps.push(assistant("Started in background"));
+    runtime.update({
+      ...runtime.snapshot(),
+      fullyIdle: false,
+      executableStatus: "CASCADE_RUN_STATUS_IDLE",
+      executorLoopStatus: "CASCADE_RUN_STATUS_IDLE",
+      backgroundTasksUpdate: {
+        totalLength: 1,
+        indices: [0],
+        backgroundTasks: [{ taskSnapshot: { taskId: "bg-task-live", toolName: "run_command" } }],
+      },
+    });
+
+    await expect(result).resolves.toMatchObject({ finalText: "Started in background" });
+    expect(session.hasPendingWakeup()).toBe(true);
+
+    // Push >50 steps so the background step slides out of the 50-step window before finishing.
+    for (let i = 0; i < 55; i++) {
+      runtime.steps.push({
+        type: "CORTEX_STEP_TYPE_GENERIC",
+        status: "CORTEX_STEP_STATUS_DONE",
+        metadata: { createdAt: new Date().toISOString() },
+      });
+    }
+    runtime.steps[bgStepIndex] = {
+      ...runtime.steps[bgStepIndex]!,
+      status: "CORTEX_STEP_STATUS_DONE",
+    };
+    const doneSnapshot = runtime.snapshot();
+    delete doneSnapshot.backgroundTasksUpdate;
+    runtime.update({
+      ...doneSnapshot,
+      fullyIdle: true,
+      executableStatus: "CASCADE_RUN_STATUS_IDLE",
+      executorLoopStatus: "CASCADE_RUN_STATUS_IDLE",
+    });
+
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          item: expect.objectContaining({
+            type: "tool_call",
+            callId: "call-bg",
+            status: "completed",
+          }),
+        }),
+      ),
+    );
+    expect(session.hasPendingWakeup()).toBe(false);
+  });
+
+  it("does not complete a turn when a reconciled non-background step is genuinely still running", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    await session.startTurn("Wait for foreground tool");
+
+    const stepIndex = runtime.steps.length;
+    runtime.steps.push({
+      type: "CORTEX_STEP_TYPE_GENERIC",
+      status: "CORTEX_STEP_STATUS_RUNNING",
+      metadata: {
+        createdAt: new Date().toISOString(),
+        toolCall: { id: "call-fg", name: "run_command", argumentsJson: "{}" },
+      },
+    });
+    runtime.update({
+      ...runtime.snapshot(),
+      fullyIdle: false,
+      executableStatus: "CASCADE_RUN_STATUS_IDLE",
+      executorLoopStatus: "CASCADE_RUN_STATUS_IDLE",
+    });
+
+    const hasStepRead = () =>
+      runtime.calls.some(
+        ({ method, body }) =>
+          method === "StreamAgentStateUpdates" &&
+          body.initialStepsPageBounds?.startIndex === stepIndex,
+      );
+    const hasTurnCompleted = () => events.some((event) => event.type === "turn_completed");
+    await vi.waitFor(() => expect(hasStepRead()).toBe(true));
+    expect(hasTurnCompleted()).toBe(false);
+
+    runtime.steps[stepIndex] = {
+      ...runtime.steps[stepIndex]!,
+      status: "CORTEX_STEP_STATUS_DONE",
+    };
+    runtime.complete("Done now");
+    await vi.waitFor(() => expect(hasTurnCompleted()).toBe(true));
+  });
+
+  it("retries out-of-window step reconciliation after a transient snapshot failure", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    const result = session.run("Transient read error");
+    await vi.waitFor(() => expect(runtime.sendCount).toBe(1));
+
+    const bgStepIndex = runtime.steps.length;
+    runtime.steps.push({
+      type: "CORTEX_STEP_TYPE_GENERIC",
+      status: "CORTEX_STEP_STATUS_RUNNING",
+      metadata: {
+        createdAt: new Date().toISOString(),
+        toolCall: { id: "call-retry", name: "run_command", argumentsJson: "{}" },
+      },
+    });
+    runtime.broadcast();
+    for (let i = 0; i < 55; i++) {
+      runtime.steps.push({
+        type: "CORTEX_STEP_TYPE_GENERIC",
+        status: "CORTEX_STEP_STATUS_DONE",
+        metadata: { createdAt: new Date().toISOString() },
+      });
+    }
+    runtime.broadcast();
+    runtime.steps[bgStepIndex] = {
+      ...runtime.steps[bgStepIndex]!,
+      status: "CORTEX_STEP_STATUS_DONE",
+    };
+
+    const hasStepRead = () =>
+      runtime.calls.some(
+        ({ method, body }) =>
+          method === "StreamAgentStateUpdates" &&
+          body.initialStepsPageBounds?.startIndex === bgStepIndex,
+      );
+    runtime.setPageFailure(true);
+    runtime.complete("Recovered after retry");
+    await vi.waitFor(() => expect(hasStepRead()).toBe(true));
+    runtime.setPageFailure(false);
+
+    await expect(result).resolves.toMatchObject({ finalText: "Recovered after retry" });
+  });
+
   it("keeps writer ownership after close fails and rejects a replacement writer", async () => {
     const runtime = await fixture();
     const { session, hub } = await sessionFor(runtime);

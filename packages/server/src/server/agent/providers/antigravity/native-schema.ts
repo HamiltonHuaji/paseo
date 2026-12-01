@@ -57,6 +57,12 @@ export const NativeStep = z
       .optional(),
     requestedInteraction: JsonObject.optional(),
     completedInteractions: z.array(z.unknown()).optional(),
+    taskDetails: z
+      .object({
+        id: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
     runCommand: z
       .object({
         commandLine: z.string().optional(),
