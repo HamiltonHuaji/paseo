@@ -19,14 +19,19 @@ function getNativeReleaseVersion(version) {
   const patch = Number(patchText);
   const betaNumber = betaText === undefined ? null : Number(betaText);
 
-  if (minor > 999 || patch > 999) {
+  if (minor > 999 || patch > 99_999) {
     throw new Error(`Cannot derive collision-free native version from: ${version}`);
   }
   if (betaNumber !== null && (betaNumber < 1 || betaNumber >= stableIosBuildSlot)) {
     throw new Error(`iOS beta number must be between 1 and 998: ${version}`);
   }
 
-  const versionCode = major * 1_000_000 + minor * 1_000 + patch;
+  // Fork releases encode official patch * 1000 + forkRevision (e.g. 0.18.1002).
+  // Keep upstream math for patch <= 999 and widen the slot for fork versions.
+  const versionCode =
+    patch > 999
+      ? major * 100_000_000 + minor * 100_000 + patch
+      : major * 1_000_000 + minor * 1_000 + patch;
   if (
     !Number.isSafeInteger(versionCode) ||
     versionCode <= 0 ||
