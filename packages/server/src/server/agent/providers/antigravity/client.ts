@@ -26,6 +26,11 @@ import {
   resolveProviderLaunch,
   type ProviderRuntimeSettings,
 } from "../../provider-launch-config.js";
+import {
+  ensureHubAuthenticatedFromCli,
+  isNotLoggedInMessage,
+  resolveAntigravityHomeDir,
+} from "./auth.js";
 import { CAPABILITIES, MODES, sessionSpec } from "./configuration.js";
 import { AntigravityHistoryReader, completedBoundary } from "./history.js";
 import { AntigravityHub } from "./hub.js";
@@ -38,6 +43,7 @@ import {
   SummariesResponse,
 } from "./native-schema.js";
 import { AntigravitySession } from "./session.js";
+import { readAntigravityUsage } from "./usage.js";
 
 interface ClientOptions {
   logger: Logger;
@@ -390,17 +396,40 @@ export class AntigravityClient implements AgentClient {
       diagnostic: [
         "Transport: native AGY Hub RPC (validated CLI: 1.5.20)",
         "Native store: ~/.gemini/antigravity-cli",
-        "Hub sign-in is separate from terminal agy sign-in.",
-        "To sign in: AGY_ENABLE_HUB=1 agy --hub --hub-port=51524 --app_data_dir=antigravity-cli",
-        "Open the local link printed by that Hub; forward its port when connecting over SSH.",
+        "Paseo automatically reuses ~/.gemini/antigravity-cli/antigravity-oauth-token when Hub auth is missing or stale.",
+        "Sign in with `agy` in a terminal, or run: AGY_ENABLE_HUB=1 agy --hub --hub-port=51524 --app_data_dir=antigravity-cli",
         "Model catalogue errors are reported separately; account eligibility is checked by Antigravity.",
       ].join("\n"),
     };
   }
+  async fetchUsage(signal?: AbortSignal) {
+    const hub = await this.acquireHub(undefined, signal);
+    try {
+      const report = await readAntigravityUsage(hub.rpc, signal);
+      if (
+        report.status === "unavailable" &&
+        report.problem.kind === "rejected" &&
+        (await ensureHubAuthenticatedFromCli(
+          hub.rpc,
+          resolveAntigravityHomeDir(this.options.runtimeSettings),
+          signal,
+        ))
+      ) {
+        return await readAntigravityUsage(hub.rpc, signal);
+      }
+      return report;
+    } finally {
+      await hub.close();
+    }
+  }
   async fetchCatalog(_options: FetchCatalogOptions, context?: ProviderRefreshContext) {
     const hub = await this.acquireHub(undefined, context?.signal);
     try {
-      const catalog = await readModels(hub, context?.signal);
+      const catalog = await readModels(
+        hub,
+        resolveAntigravityHomeDir(this.options.runtimeSettings),
+        context?.signal,
+      );
       return {
         modes: MODES,
         defaultModeId: "full-access",
@@ -425,7 +454,7 @@ export class AntigravityClient implements AgentClient {
   private async resolveModel(hub: Pick<AntigravityHub, "rpc">, id?: string): Promise<NativeModel> {
     let catalog = this.catalogs.get(hub.rpc);
     if (!catalog) {
-      catalog = await readModels(hub);
+      catalog = await readModels(hub, resolveAntigravityHomeDir(this.options.runtimeSettings));
       this.catalogs.set(hub.rpc, catalog);
     }
     const selected = id
@@ -596,13 +625,24 @@ async function raceAbort<T>(
   }
 }
 
-async function readModels(hub: Pick<AntigravityHub, "rpc">, signal?: AbortSignal) {
-  const result = await hub.rpc.call({
+async function readModels(hub: Pick<AntigravityHub, "rpc">, homeDir: string, signal?: AbortSignal) {
+  let result = await hub.rpc.call({
     method: "GetCascadeModelConfigData",
     body: {},
     schema: ModelResponse,
     signal,
   });
+  if (
+    isNotLoggedInMessage(result.errorMessage) &&
+    (await ensureHubAuthenticatedFromCli(hub.rpc, homeDir, signal))
+  ) {
+    result = await hub.rpc.call({
+      method: "GetCascadeModelConfigData",
+      body: {},
+      schema: ModelResponse,
+      signal,
+    });
+  }
   if (result.errorMessage) throw new Error("Antigravity model catalogue: " + result.errorMessage);
   return result;
 }

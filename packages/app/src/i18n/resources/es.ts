@@ -3167,6 +3167,7 @@ export const es: TranslationResources = {
         uninstallFailed: "No se pueden desinstalar las habilidades de orquestación.",
         saveSelectionFailed: "No se puede guardar la selección de habilidades de orquestación.",
         actions: {
+          ...en.settings.host.skills.actions,
           update: "Actualizar",
           working: "Laboral...",
           remove: "Eliminar",

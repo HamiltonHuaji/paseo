@@ -3350,10 +3350,15 @@ export const en = {
         unsupported: "Update this host to manage orchestration skills",
         statusFailed: "Unable to check orchestration skills status.",
         updateFailed: "Unable to update orchestration skills.",
+        refreshRemoteFailed: "Unable to refresh skills from repository.",
         uninstallFailed: "Unable to uninstall orchestration skills.",
         saveSelectionFailed: "Unable to save the orchestration skills selection.",
         updateAvailable: "Update available",
         updateTitle: "Update Paseo skills?",
+        refreshRemoteTitle: "Update skills from repository?",
+        refreshRemoteMessage:
+          "Downloads the latest skills from HamiltonHuaji/paseo (overlay) on this host and overwrites the selected installed Paseo skill directories.",
+        remoteSynced: "Synced from {{branch}} ({{commit}})",
         uninstallTitle: "Uninstall Paseo skills?",
         uninstallMessage:
           "Removes all Paseo orchestration skills from ~/.agents, ~/.claude, ~/.codex, and ~/.gemini/config on this host.",
@@ -3368,6 +3373,7 @@ export const en = {
         saveFailed: "Could not save your skill selection.",
         actions: {
           update: "Update",
+          refreshRemote: "Update from repo",
           working: "Working...",
           remove: "Remove",
           uninstall: "Uninstall",

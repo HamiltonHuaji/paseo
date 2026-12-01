@@ -7,6 +7,8 @@ export interface SkillSyncOptions {
   installDirs: readonly string[];
   codexDir: string;
   skillNames: readonly string[];
+  /** Skip install roots where the skill entry itself is a symlink (e.g. a user skill-repo link). */
+  skipSymlinks?: boolean;
   onSkillError?: (skillName: string, error: unknown) => void;
 }
 
@@ -239,6 +241,18 @@ async function retireManagedSkill(dstDir: string): Promise<number> {
   return removed.length + 1;
 }
 
+async function syncRootDirectory(
+  bundleSkillDir: string,
+  dstDir: string,
+  skipSymlinks: boolean,
+): Promise<number> {
+  if (skipSymlinks) {
+    const info = await fs.lstat(dstDir).catch(() => null);
+    if (info?.isSymbolicLink()) return 0;
+  }
+  return syncDirectoryFiles(bundleSkillDir, dstDir);
+}
+
 export async function syncSkills(options: SkillSyncOptions): Promise<SkillSyncResult> {
   let changedFiles = 0;
   let processedSkills = 0;
@@ -257,8 +271,13 @@ export async function syncSkills(options: SkillSyncOptions): Promise<SkillSyncRe
     // Attempt every install root for every skill before throwing so one
     // unwritable target does not stop updates from reaching healthy targets.
     for (const installDir of options.installDirs) {
+      const dstDir = path.join(installDir, skillName);
       try {
-        changedFiles += await syncDirectoryFiles(bundleSkillDir, path.join(installDir, skillName));
+        changedFiles += await syncRootDirectory(
+          bundleSkillDir,
+          dstDir,
+          options.skipSymlinks === true,
+        );
       } catch (error) {
         if (!skillFailed) {
           skillFailed = true;

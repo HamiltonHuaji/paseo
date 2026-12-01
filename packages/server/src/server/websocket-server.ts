@@ -2286,6 +2286,8 @@ export class VoiceAssistantWebSocketServer {
         pluginNotifications: true,
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.
         skillManagement: true,
+        // COMPAT(skillRemoteRefresh): added in v0.18.1003, remove gate after 2027-06-01.
+        skillRemoteRefresh: true,
         // COMPAT(idleRuntimeCleanupSetting): added in v0.13.0, remove gate after 2027-04-26.
         idleRuntimeCleanupSetting: true,
         resumeOnStartupSetting: true,

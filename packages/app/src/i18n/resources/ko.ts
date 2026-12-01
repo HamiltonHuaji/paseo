@@ -3113,6 +3113,7 @@ export const ko: TranslationResources = {
         uninstallFailed: "오케스트레이션 스킬을 제거할 수 없습니다.",
         saveSelectionFailed: "오케스트레이션 스킬 선택을 저장하지 못했습니다.",
         actions: {
+          ...en.settings.host.skills.actions,
           update: "업데이트",
           working: "작업 중...",
           remove: "제거",

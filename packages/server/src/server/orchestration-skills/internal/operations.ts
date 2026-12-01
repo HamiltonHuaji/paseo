@@ -197,6 +197,35 @@ export async function updateSkills(
   return applySkills(targets, selection, nonDestructivePlan(status));
 }
 
+export async function listDesiredSkillNames(
+  sourceDir: string,
+  selection: SkillSelection,
+): Promise<string[]> {
+  const available = await listBundledSkills(sourceDir);
+  return [...resolveDesiredSkills(selection, available)].sort(compareStrings);
+}
+
+/**
+ * Explicit user-requested upgrade: overwrites managed files in every non-symlink
+ * install root for the selected skills, while leaving symlinked user repos intact.
+ */
+export async function overwriteSkills(
+  targets: SkillTargets,
+  selection: SkillSelection,
+): Promise<SkillsStatus> {
+  const desired = await listDesiredSkillNames(targets.sourceDir, selection);
+  if (desired.length > 0) {
+    await syncSkills({
+      sourceDir: targets.sourceDir,
+      installDirs: targets.installDirs,
+      codexDir: targets.codexDir,
+      skillNames: desired,
+      skipSymlinks: true,
+    });
+  }
+  return getSkillsStatus(targets, selection);
+}
+
 function nonDestructivePlan(status: SkillsStatus): SkillsStatus {
   return { ...status, ops: status.ops.filter((op) => op.kind !== "delete") };
 }

@@ -21,6 +21,7 @@ export function useAgentSkills(serverId: string) {
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeature(serverId, "skillManagement");
+  const remoteRefreshSupported = useHostFeature(serverId, "skillRemoteRefresh");
   const queryKey = useMemo(() => ["host", serverId, "agent-skills"] as const, [serverId]);
   const reportedQueryError = useRef<Error | null>(null);
   const report = useCallback(
@@ -58,6 +59,14 @@ export function useAgentSkills(serverId: string) {
     onSuccess: setStatus,
     onError: (error: Error) => report(t("settings.host.skills.updateFailed"), error),
   });
+  const refreshRemote = useMutation({
+    mutationFn: async () => {
+      if (!client) throw new Error(t("settings.host.skills.unavailable"));
+      return client.refreshRemoteAgentSkills();
+    },
+    onSuccess: setStatus,
+    onError: (error: Error) => report(t("settings.host.skills.refreshRemoteFailed"), error),
+  });
   const uninstall = useMutation({
     mutationFn: async () => {
       if (!client) throw new Error(t("settings.host.skills.unavailable"));
@@ -78,9 +87,11 @@ export function useAgentSkills(serverId: string) {
     onSuccess: setStatus,
     onError: (error) => report(t("settings.host.skills.saveSelectionFailed"), error),
   });
-  const isWorking = reconcile.isPending || uninstall.isPending || save.isPending;
+  const isWorking =
+    reconcile.isPending || refreshRemote.isPending || uninstall.isPending || save.isPending;
   const refetch = query.refetch;
   const reconcileAsync = reconcile.mutateAsync;
+  const refreshRemoteAsync = refreshRemote.mutateAsync;
   const uninstallAsync = uninstall.mutateAsync;
   const saveAsync = save.mutateAsync;
   const refresh = useCallback(async () => {
@@ -94,6 +105,14 @@ export function useAgentSkills(serverId: string) {
         () => false,
       ),
     [reconcileAsync],
+  );
+  const runRefreshRemote = useCallback(
+    () =>
+      refreshRemoteAsync().then(
+        (status) => status.state !== "not-installed",
+        () => false,
+      ),
+    [refreshRemoteAsync],
   );
   // Uninstalling deletes whole skill folders, including anything the user added inside them, so
   // it always asks first. Declining resolves false, as a failure does.
@@ -118,11 +137,14 @@ export function useAgentSkills(serverId: string) {
   return {
     connected,
     supported,
+    remoteRefreshSupported,
     status: query.data ?? null,
     isLoading: query.isLoading,
     isWorking,
+    isRefreshingRemote: refreshRemote.isPending,
     refresh,
     reconcile: runReconcile,
+    refreshRemote: runRefreshRemote,
     uninstall: runUninstall,
     saveSelection,
   };

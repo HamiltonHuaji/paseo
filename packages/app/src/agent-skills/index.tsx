@@ -33,6 +33,21 @@ function formatUpdateMessage(ops: readonly AgentSkillOperation[], t: TFunction):
     .join("\n");
 }
 
+function resolveSkillsRowHint(
+  needsUpdate: boolean,
+  status: AgentSkillsStatus | null,
+  t: TFunction,
+): string {
+  if (needsUpdate) return t("settings.host.skills.updateAvailable");
+  if (status?.remoteSource) {
+    return t("settings.host.skills.remoteSynced", {
+      branch: status.remoteSource.branch,
+      commit: status.remoteSource.commitSha.slice(0, 7),
+    });
+  }
+  return t("settings.host.skills.description");
+}
+
 /** Whether the host has Paseo's skills installed in any form, current or not. */
 export function areSkillsInstalled(status: AgentSkillsStatus | null): boolean {
   return status !== null && status.state !== "not-installed";
@@ -116,7 +131,15 @@ export function AgentSkillsRow({
   disabled?: boolean;
 }) {
   const { t } = useTranslation();
-  const { status, isWorking, reconcile, saveSelection } = skills;
+  const {
+    status,
+    isWorking,
+    isRefreshingRemote,
+    remoteRefreshSupported,
+    reconcile,
+    refreshRemote,
+    saveSelection,
+  } = skills;
   const [isChoosing, setIsChoosing] = useState(false);
   // Deleting a deselected skill is a choice made in the picker, not an update to offer here.
   const maintenanceOps = useMemo(
@@ -134,6 +157,15 @@ export function AgentSkillsRow({
     });
     if (confirmed) await reconcile();
   }, [isWorking, maintenanceOps, reconcile, t]);
+  const handleRefreshRemote = useCallback(async () => {
+    if (isWorking) return;
+    const confirmed = await confirmDialog({
+      title: t("settings.host.skills.refreshRemoteTitle"),
+      message: t("settings.host.skills.refreshRemoteMessage"),
+      confirmLabel: t("settings.host.skills.actions.refreshRemote"),
+    });
+    if (confirmed) await refreshRemote();
+  }, [isWorking, refreshRemote, t]);
   const handleOpen = useCallback(() => setIsChoosing(true), []);
   const handleClose = useCallback(() => setIsChoosing(false), []);
   const chooseIcon = useMemo(
@@ -141,22 +173,35 @@ export function AgentSkillsRow({
     [],
   );
 
+  const updateLabel =
+    isWorking && !isRefreshingRemote
+      ? t("settings.host.skills.actions.working")
+      : t("settings.host.skills.actions.update");
+  const refreshRemoteLabel = isRefreshingRemote
+    ? t("settings.host.skills.actions.working")
+    : t("settings.host.skills.actions.refreshRemote");
+  const switchDisabled =
+    disabled || status === null || isWorking || (!value && !hasSelectedSkills(status));
+
   return (
     <>
       <SettingsRow
         label={t("settings.host.skills.title")}
-        hint={
-          needsUpdate
-            ? t("settings.host.skills.updateAvailable")
-            : t("settings.host.skills.description")
-        }
+        hint={resolveSkillsRowHint(needsUpdate, status, t)}
       >
         <View style={styles.controls}>
           {needsUpdate ? (
             <Button variant="outline" onPress={handleUpdate} disabled={disabled || isWorking}>
-              {isWorking
-                ? t("settings.host.skills.actions.working")
-                : t("settings.host.skills.actions.update")}
+              {updateLabel}
+            </Button>
+          ) : null}
+          {remoteRefreshSupported ? (
+            <Button
+              variant="outline"
+              onPress={handleRefreshRemote}
+              disabled={disabled || status === null || isWorking}
+            >
+              {refreshRemoteLabel}
             </Button>
           ) : null}
           <Button
@@ -170,9 +215,7 @@ export function AgentSkillsRow({
             value={value}
             onValueChange={onValueChange}
             // Nothing picked means nothing to install; the gear is the way forward.
-            disabled={
-              disabled || status === null || isWorking || (!value && !hasSelectedSkills(status))
-            }
+            disabled={switchDisabled}
             accessibilityLabel={t("settings.host.skills.title")}
           />
         </View>

@@ -3200,6 +3200,7 @@ export class Session {
       type:
         | "agent.skills.get_status.response"
         | "agent.skills.reconcile.response"
+        | "agent.skills.refresh_remote.response"
         | "agent.skills.uninstall.response",
       requestId: string,
       operation: Promise<import("./orchestration-skills/index.js").SkillsSnapshot>,
@@ -3220,6 +3221,12 @@ export class Session {
           "agent.skills.reconcile.response",
           msg.requestId,
           this.orchestrationSkills.reconcile(),
+        );
+      case "agent.skills.refresh_remote.request":
+        return emitStatus(
+          "agent.skills.refresh_remote.response",
+          msg.requestId,
+          this.orchestrationSkills.refreshRemote(),
         );
       case "agent.skills.uninstall.request":
         return emitStatus(

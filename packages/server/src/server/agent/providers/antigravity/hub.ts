@@ -16,6 +16,7 @@ import {
   resolveProviderLaunch,
   type ProviderRuntimeSettings,
 } from "../../provider-launch-config.js";
+import { ensureHubAuthenticatedFromCli, resolveAntigravityHomeDir } from "./auth.js";
 import { AntigravityRpc } from "./native-rpc.js";
 
 export interface HubOptions {
@@ -128,6 +129,11 @@ export class AntigravityHub {
             signal,
             timeoutMs: 1000,
           });
+          await ensureHubAuthenticatedFromCli(
+            hub.rpc,
+            resolveAntigravityHomeDir(options.runtimeSettings),
+            signal,
+          ).catch(() => false);
           return hub;
         } catch (error) {
           signal.throwIfAborted();

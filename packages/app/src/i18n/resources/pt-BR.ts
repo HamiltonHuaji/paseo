@@ -3149,6 +3149,7 @@ export const ptBR: TranslationResources = {
         uninstallFailed: "Não foi possível desinstalar as skills de orquestração.",
         saveSelectionFailed: "Não foi possível salvar a seleção de skills de orquestração.",
         actions: {
+          ...en.settings.host.skills.actions,
           update: "Atualizar",
           working: "Trabalhando...",
           remove: "Remover",

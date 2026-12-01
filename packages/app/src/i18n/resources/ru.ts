@@ -3130,6 +3130,7 @@ export const ru: TranslationResources = {
         rowTitle: "Подключить устройство",
       },
       skills: {
+        ...en.settings.host.skills,
         sectionTitle: "Навыки",
         title: "Навыки Paseo",
         description: "Установить встроенные навыки справки, плагинов и оркестрации",
@@ -3156,6 +3157,7 @@ export const ru: TranslationResources = {
         uninstallFailed: "Не удалось удалить навыки оркестрации.",
         saveSelectionFailed: "Не удалось сохранить выбор навыков оркестрации.",
         actions: {
+          ...en.settings.host.skills.actions,
           update: "Обновить",
           working: "Выполняется...",
           remove: "Удалить",

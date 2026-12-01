@@ -80,11 +80,12 @@ storage 或用户指定位置并登记；用户入口只列可查看的结果。
 
 验收：另一 agent 能继续同一问题、找到旧执行和成果；失败与重试不会覆盖旧证据。
 同一报告的修订继续原 Card，从报告派生的软件实现使用新 Card 并保留来源；
-baseline 与需要分别评估的组件变体使用不同 Experiment Card，同一设定的重试
-和续跑使用该 Card 内的不同 Attempt。
+不同阶段方向或独立演进的分支使用不同 Experiment Card 并以 basedOn 关联，
+同一实验组或扫描内的各次运行、重试和续跑使用该 Card 内的不同 Attempt，并优先由
+Card 级 Viewer 呈现整理后的对比结果。
 链接会话、touch、记录完成均不自动授权委派或启动操作。工具缺失时明确报告限制，
 不伪造保存成功、不把 v2 调用写进 v1。实际 skill 边界见
-[paseo-works](../../skills/paseo-works/SKILL.zh-CN.md)。
+[paseo-works](../../skills/paseo-works/SKILL.md)。
 
 ## EXP-01 — v1 数据与入口连续可用
 

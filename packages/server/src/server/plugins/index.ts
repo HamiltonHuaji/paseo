@@ -35,6 +35,7 @@ import { readPluginProviderIcon } from "./provider-icon.js";
 import {
   type AgentUsageLookup,
   type ListUsageReportsOptions,
+  type UsageSource,
   UsageSourceRegistry,
 } from "./usage-sources/index.js";
 import type { PluginUsageSourceMetadata } from "./plugin-process-protocol.js";
@@ -252,6 +253,10 @@ export class PluginService {
 
   getProviderRegistrations(): readonly ProviderRegistration[] {
     return [...this.providers.values()].sort((left, right) => left.id.localeCompare(right.id));
+  }
+
+  registerUsageSource(source: UsageSource): void {
+    this.usageSources.register(source);
   }
 
   listUsageReports(options?: ListUsageReportsOptions) {

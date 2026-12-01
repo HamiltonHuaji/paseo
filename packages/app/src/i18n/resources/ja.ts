@@ -3133,6 +3133,7 @@ export const ja: TranslationResources = {
         uninstallFailed: "オーケストレーションスキルをアンインストールできません。",
         saveSelectionFailed: "オーケストレーションスキルの選択を保存できません。",
         actions: {
+          ...en.settings.host.skills.actions,
           update: "更新",
           working: "処理中...",
           remove: "削除",

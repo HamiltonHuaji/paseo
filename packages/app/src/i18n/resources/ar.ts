@@ -3136,6 +3136,7 @@ export const ar: TranslationResources = {
         uninstallFailed: "غير قادر على إلغاء تثبيت مهارات التنسيق.",
         saveSelectionFailed: "غير قادر على حفظ اختيار مهارات التنسيق.",
         actions: {
+          ...en.settings.host.skills.actions,
           update: "تحديث",
           working: "عمل...",
           remove: "إزالة",

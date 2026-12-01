@@ -1,7 +1,10 @@
+import type { AgentSkillsRemoteSource } from "@getpaseo/protocol/messages";
 import {
   autoUpdateInstalledSkills,
   getSkillsStatus,
   installSkills,
+  listDesiredSkillNames,
+  overwriteSkills,
   type SkillSelection,
   type SkillsStatus,
   type SkillTargets,
@@ -18,6 +21,7 @@ import { beginSkillsTransaction, recoverInterruptedSkillTransactions } from "./t
 /** Everything the settings UI needs to render skills in one round trip. */
 export interface SkillsSnapshot extends SkillsStatus {
   selection: SkillSelection;
+  remoteSource?: AgentSkillsRemoteSource;
 }
 
 export interface SkillsSaveResult extends SkillsSnapshot {
@@ -32,6 +36,7 @@ export interface SkillsController {
   status(): Promise<SkillsSnapshot>;
   install(): Promise<SkillsSnapshot>;
   update(): Promise<SkillsSnapshot>;
+  refreshRemote(): Promise<SkillsSnapshot>;
   uninstall(): Promise<SkillsSnapshot>;
   autoUpdate(): Promise<SkillsSnapshot>;
   save(request: unknown): Promise<SkillsSaveResult>;
@@ -58,11 +63,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function createSkillsController({
   resolveTargets,
   selectionStore,
+  refreshRemoteSource,
+  readRemoteSource,
 }: {
   // Resolved per operation, not at wiring time: the bundle path depends on how
   // the app was packaged, which is not knowable when the controller is built.
-  resolveTargets: () => SkillTargets;
+  resolveTargets: () => SkillTargets | Promise<SkillTargets>;
   selectionStore: SkillSelectionStore;
+  refreshRemoteSource?: () => Promise<AgentSkillsRemoteSource>;
+  readRemoteSource?: () =>
+    | AgentSkillsRemoteSource
+    | undefined
+    | Promise<AgentSkillsRemoteSource | undefined>;
 }): SkillsController {
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -75,14 +87,51 @@ export function createSkillsController({
     return next;
   }
 
+  async function withSource(
+    status: SkillsStatus,
+    selection: SkillSelection,
+  ): Promise<SkillsSnapshot> {
+    const remoteSource = await readRemoteSource?.();
+    return remoteSource ? { ...status, selection, remoteSource } : { ...status, selection };
+  }
+
   async function converge(apply: Converge): Promise<SkillsSnapshot> {
     const selection = await selectionStore.get();
-    await recoverInterruptedSkillTransactions(resolveTargets(), selection);
-    return { ...(await apply(resolveTargets(), selection)), selection };
+    await recoverInterruptedSkillTransactions(await resolveTargets(), selection);
+    return withSource(await apply(await resolveTargets(), selection), selection);
+  }
+
+  async function refreshFromRemote(): Promise<SkillsSnapshot> {
+    if (!refreshRemoteSource) {
+      throw new Error("Remote skill refresh is not configured on this host");
+    }
+    const remoteSource = await refreshRemoteSource();
+    const targets = await resolveTargets();
+    const selection = await selectionStore.get();
+    await recoverInterruptedSkillTransactions(targets, selection);
+    const desired = await listDesiredSkillNames(targets.sourceDir, selection);
+    if (desired.length === 0) {
+      return { ...(await getSkillsStatus(targets, selection)), selection, remoteSource };
+    }
+    const ops = desired.map((name) => ({ kind: "update" as const, name }));
+    const transaction = await beginSkillsTransaction(targets, selection, selection, ops);
+    let status: SkillsStatus;
+    try {
+      status = await overwriteSkills(targets, selection);
+    } catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+    try {
+      await transaction.commit();
+    } catch {
+      // Disk updates are already durable; leftover transaction staging cleans up on next run.
+    }
+    return { ...status, selection, remoteSource };
   }
 
   async function saveSelection(request: unknown): Promise<SkillsSaveResult> {
-    const targets = resolveTargets();
+    const targets = await resolveTargets();
     const next = coerceSkillSelection(request);
     const previous = await selectionStore.get();
     await recoverInterruptedSkillTransactions(targets, previous);
@@ -137,7 +186,7 @@ export function createSkillsController({
           // manifest stays behind so the next serialized operation retries
           // cleanup; reporting this save as failed would misstate its outcome.
         }
-        return { ...status, selection: next, confirmationRequired: null };
+        return { ...(await withSource(status, next)), confirmationRequired: null };
       }
 
       // The frozen plan became incomplete while it was being applied. Put only
@@ -162,6 +211,7 @@ export function createSkillsController({
     status: () => serialize(() => converge(getSkillsStatus)),
     install: () => serialize(() => converge(updateSkills)),
     update: () => serialize(() => converge(updateSkills)),
+    refreshRemote: () => serialize(() => refreshFromRemote()),
     uninstall: () => serialize(() => converge(uninstallSkills)),
     autoUpdate: () => serialize(() => converge(autoUpdateInstalledSkills)),
     save: (selection) => serialize(() => saveSelection(selection)),

@@ -3185,10 +3185,17 @@ export const zhCN: TranslationResources = {
         saveFailed: "无法保存你的 skills 选择。",
         statusFailed: "无法检查编排 skills 状态。",
         updateFailed: "无法更新编排 skills。",
+        refreshRemoteFailed: "无法从仓库更新 skills。",
         uninstallFailed: "无法卸载编排 skills。",
         saveSelectionFailed: "无法保存编排 skills 的选择。",
+        refreshRemoteTitle: "从仓库更新 Paseo skills？",
+        refreshRemoteMessage:
+          "此主机将从 HamiltonHuaji/paseo（overlay 分支）拉取最新 skills，并覆盖更新已选中的 Paseo skill 目录。",
+        remoteSynced: "已同步自 {{branch}}（{{commit}}）",
         actions: {
+          ...en.settings.host.skills.actions,
           update: "更新",
+          refreshRemote: "从仓库更新",
           working: "处理中...",
           remove: "移除",
           uninstall: "卸载",

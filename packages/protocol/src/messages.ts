@@ -1941,12 +1941,21 @@ export const AgentSkillOperationSchema = z.discriminatedUnion("kind", [
 ]);
 export type AgentSkillOperation = z.infer<typeof AgentSkillOperationSchema>;
 
+export const AgentSkillsRemoteSourceSchema = z.object({
+  repo: z.string(),
+  branch: z.string(),
+  commitSha: z.string(),
+  fetchedAt: z.string(),
+});
+export type AgentSkillsRemoteSource = z.infer<typeof AgentSkillsRemoteSourceSchema>;
+
 export const AgentSkillsStatusSchema = z.object({
   state: z.enum(["not-installed", "up-to-date", "drift"]),
   ops: z.array(AgentSkillOperationSchema),
   available: z.array(z.string()),
   installed: z.array(z.string()),
   selection: AgentSkillSelectionSchema,
+  remoteSource: AgentSkillsRemoteSourceSchema.optional(),
 });
 export type AgentSkillsStatus = z.infer<typeof AgentSkillsStatusSchema>;
 
@@ -1967,6 +1976,9 @@ export const AgentSkillsGetStatusRequestSchema = agentSkillsRequest(
 );
 export const AgentSkillsReconcileRequestSchema = agentSkillsRequest(
   "agent.skills.reconcile.request",
+);
+export const AgentSkillsRefreshRemoteRequestSchema = agentSkillsRequest(
+  "agent.skills.refresh_remote.request",
 );
 export const AgentSkillsUninstallRequestSchema = agentSkillsRequest(
   "agent.skills.uninstall.request",
@@ -3889,6 +3901,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentTimelineAppendRequestSchema,
   AgentSkillsGetStatusRequestSchema,
   AgentSkillsReconcileRequestSchema,
+  AgentSkillsRefreshRemoteRequestSchema,
   AgentSkillsUninstallRequestSchema,
   AgentSkillsSaveSelectionRequestSchema,
   AgentSkillsImportLegacySelectionRequestSchema,
@@ -4343,6 +4356,8 @@ export const ServerInfoStatusPayloadSchema = z
         pluginNotifications: z.boolean().optional(),
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.
         skillManagement: z.boolean().optional(),
+        // COMPAT(skillRemoteRefresh): added in v0.18.1003, remove gate after 2027-06-01.
+        skillRemoteRefresh: z.boolean().optional(),
         // COMPAT(idleRuntimeCleanupSetting): added in v0.13.0, remove gate after 2027-04-26.
         idleRuntimeCleanupSetting: z.boolean().optional(),
         // COMPAT(restartRecovery): added in v0.14.0, remove gate after 2027-04-28.
@@ -8046,6 +8061,9 @@ export const AgentSkillsGetStatusResponseSchema = agentSkillsStatusResponse(
 export const AgentSkillsReconcileResponseSchema = agentSkillsStatusResponse(
   "agent.skills.reconcile.response",
 );
+export const AgentSkillsRefreshRemoteResponseSchema = agentSkillsStatusResponse(
+  "agent.skills.refresh_remote.response",
+);
 export const AgentSkillsUninstallResponseSchema = agentSkillsStatusResponse(
   "agent.skills.uninstall.response",
 );
@@ -8145,6 +8163,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentTimelineAppendResponseSchema,
   AgentSkillsGetStatusResponseSchema,
   AgentSkillsReconcileResponseSchema,
+  AgentSkillsRefreshRemoteResponseSchema,
   AgentSkillsUninstallResponseSchema,
   AgentSkillsSaveSelectionResponseSchema,
   AgentSkillsImportLegacySelectionResponseSchema,

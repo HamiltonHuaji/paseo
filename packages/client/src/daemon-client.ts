@@ -7414,6 +7414,15 @@ export class DaemonClient {
     });
   }
 
+  async refreshRemoteAgentSkills(): Promise<AgentSkillsStatus> {
+    const requestId = this.createRequestId();
+    return this.sendCorrelatedSessionRequest({
+      message: { type: "agent.skills.refresh_remote.request", requestId },
+      responseType: "agent.skills.refresh_remote.response",
+      timeout: 60_000,
+    });
+  }
+
   async uninstallAgentSkills(): Promise<AgentSkillsStatus> {
     const requestId = this.createRequestId();
     return this.sendCorrelatedSessionRequest({

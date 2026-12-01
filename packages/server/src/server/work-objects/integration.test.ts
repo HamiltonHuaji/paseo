@@ -21,18 +21,27 @@ it("serves Works RPCs, shared metrics/progress, artifact bytes and v1 viewers th
     await client.connect();
     await client.fetchAgents({ subscribe: {} });
     await client.reconcileAgentSkills();
-    const installedSkill = path.join(
+    const installedSkillDir = path.join(
       path.dirname(daemon.paseoHome),
       "provider-home",
       ".agents",
       "skills",
       "paseo-works",
-      "SKILL.md",
     );
+    const installedSkill = path.join(installedSkillDir, "SKILL.md");
     expect((await stat(installedSkill)).isFile()).toBe(true);
     const installedSkillBody = await readFile(installedSkill, "utf8");
     expect(installedSkillBody).toContain("name: paseo-works");
-    expect(installedSkillBody).toContain("Find the work before starting");
+    expect(installedSkillBody).toContain("## Cardinal rules");
+    expect(
+      (await stat(path.join(installedSkillDir, "references", "graph-and-records.md"))).isFile(),
+    ).toBe(true);
+    expect(
+      (await stat(path.join(installedSkillDir, "references", "viewers-and-metrics.md"))).isFile(),
+    ).toBe(true);
+    expect(
+      (await stat(path.join(installedSkillDir, "references", "worktrees-and-storage.md"))).isFile(),
+    ).toBe(true);
     const workspace = await client.createWorkspace({ source: { kind: "directory", path: root } });
     const projectId = workspace.workspace!.projectId;
     const fixture = await readFile(

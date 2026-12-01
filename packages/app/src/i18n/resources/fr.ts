@@ -3169,6 +3169,7 @@ export const fr: TranslationResources = {
         uninstallFailed: "Impossible de désinstaller les skills d’orchestration.",
         saveSelectionFailed: "Impossible d’enregistrer la sélection des skills d’orchestration.",
         actions: {
+          ...en.settings.host.skills.actions,
           update: "Mettre à jour",
           working: "En cours…",
           remove: "Supprimer",
