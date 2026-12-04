@@ -35,7 +35,7 @@ export function createPluginCapabilities(
   }
   return {
     paseo: getPluginClientApi(plugin).paseo,
-    rpc: (contract, input) => callPluginRpc(contract, plugin.invoke, input),
+    rpc: (contract, input, target) => callPluginRpc(contract, plugin.invoke, input, target),
     openSettings(screenId) {
       if (!plugin.settingsScreens.some((screen) => screen.id === screenId))
         throw new Error(`Plugin settings screen is unavailable: ${screenId}`);

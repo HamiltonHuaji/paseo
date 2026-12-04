@@ -2400,6 +2400,21 @@ export function HostAgents({ theme }: Pick<PluginSurfaceProps, "theme">): ReactE
 插件是受信任的应用代码；跨主机访问是有意设计的。摘要中不包含连接 URL 或凭据，借用的 API 也不提供连接
 生命周期控制。请参阅[主机 Agent 示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/hosts)。
 
+插件 RPC 和订阅也接受 App 已连接的主机 ID。App 使用到目标主机的连接，调用该主机上同一
+插件 ID 对应的处理函数。在每台目标 daemon 安装处理函数。省略 `serverId` 时使用当前插件实例的主机。
+
+```tsx
+const readSnapshot = useRpc(snapshot, { serverId });
+useSubscription(changes, {}, onChange, { serverId });
+```
+
+命令式调用使用 `client.rpc(snapshot, {}, { serverId })` 和
+`client.subscribe(changes, {}, onChange, { serverId })`。目标主机未知或离线时返回该目标的错误。
+同一连接重连后订阅会恢复。App 替换连接后，重新建立订阅。发起调用的插件卸载时会释放订阅。
+
+如果插件也会加载到旧版 App，在跨主机查询前检查 `@getpaseo/plugin/client` 导出的
+`supportsPluginRpcTargets`。没有该导出时省略目标，只查询或订阅一次。
+
 ## 添加插件特有的后端行为 {#add-plugin-specific-backend-behavior}
 
 插件 RPC 只用于不属于普通 Paseo 操作的工作：读取厂商 API、访问 daemon 本地资源，或者让凭据不经过客户端。

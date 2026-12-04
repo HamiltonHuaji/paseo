@@ -13,6 +13,7 @@ import type {
 import type { PluginNewWorkspaceItemContribution } from "./new-workspace.js";
 import type {
   PluginRpcContract,
+  PluginRpcTarget,
   PluginSubscribeOptions,
   PluginSubscriptionContract,
   PluginSubscriptionHandle,
@@ -271,7 +272,7 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   onNotificationOpen(handler: PluginNotificationOpenHandler): PluginCleanup;
   openPanel(id: string, options: PluginClientOpenPanelOptions): void;
   /**
-   * Subscribes to a plugin subscription on this client's host. Paseo re-subscribes after a
+   * Subscribes on this client's host or the host named by `options.serverId`. Paseo re-subscribes after a
    * reconnect and releases what is left when the plugin stops.
    */
   subscribe<InputSchema extends ZodType, EventSchema extends ZodType>(
@@ -373,6 +374,7 @@ export interface PluginCommandCapabilities {
   rpc<InputSchema extends ZodType, OutputSchema extends ZodType>(
     contract: PluginRpcContract<InputSchema, OutputSchema>,
     input: PluginWireInput<ZodInput<InputSchema>>,
+    target?: PluginRpcTarget,
   ): Promise<ZodOutput<OutputSchema>>;
   openScreen(input: PluginOpenScreenInput): void;
   /** The composers `selector` names, whether or not their tabs are open; see `useComposers`. */

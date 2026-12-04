@@ -1046,6 +1046,7 @@ it("binds imported getters to each originating installation across delayed callb
   });
   const source = bundle(`
     const { getPaseoClient } = require("@getpaseo/plugin/client");
+    if ("hosts" in plugin) throw new Error("The host runtime must stay private");
     getPaseoClient("entry-host");
     plugin.addCommandCenterItem({
       id: "read", title: "Read", icon: "Server", context: "global",

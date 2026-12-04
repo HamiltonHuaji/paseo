@@ -186,4 +186,16 @@ it("releases on its signal, on its remover, and when the installation stops", as
   expect(byLifetime.received).toEqual(["path:a.ts"]);
   lifetime.abort();
   await byLifetime.host.released;
+  expect(byLifetime.closed).toEqual([]);
+});
+
+it("reports replacement of a targeted connection and releases the old subscription", async () => {
+  const { open, lifetime } = installation();
+  const targeted = open("main");
+  const error = new Error("Paseo connection changed: remote");
+  targeted.host.acknowledge();
+  await targeted.handle.ready;
+  lifetime.abort(error);
+  await targeted.host.released;
+  expect(targeted.closed).toEqual([{ error }]);
 });

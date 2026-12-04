@@ -106,7 +106,10 @@ export type {
   PluginNewWorkspaceItemProps,
 } from "./new-workspace.js";
 export { useRpc, useSubscription, type PluginSubscriptionState } from "./rpc-context.js";
+/** Lets plugins choose a single local query when loaded by an older App runtime. */
+export const supportsPluginRpcTargets: boolean = true;
 export type {
+  PluginRpcTarget,
   PluginSubscribeOptions,
   PluginSubscriptionClosed,
   PluginSubscriptionHandle,

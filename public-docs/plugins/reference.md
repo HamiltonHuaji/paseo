@@ -2895,6 +2895,25 @@ Plugins are trusted app code; cross-host access is intentional. Summaries contai
 URLs or credentials, and borrowed APIs provide no connection lifecycle controls. See the
 [host agents example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/hosts).
 
+Plugin RPCs and subscriptions also accept an App host ID. The App uses its connection to that
+host and calls the same plugin ID there. Install the handler on each target daemon. Omit the
+target to use the current installation's host.
+
+```tsx
+const readSnapshot = useRpc(snapshot, { serverId });
+useSubscription(changes, {}, onChange, { serverId });
+```
+
+For imperative calls, use `client.rpc(snapshot, {}, { serverId })` and
+`client.subscribe(changes, {}, onChange, { serverId })`. An unknown or disconnected remote host
+fails at that target. A subscription follows reconnects on the same connection. If the App
+replaces the connection, start a new subscription. The originating installation releases its
+subscriptions on unload.
+
+For a plugin that still loads in older apps, check `supportsPluginRpcTargets` from
+`@getpaseo/plugin/client` before querying several hosts. If that export is absent, query or
+subscribe once with the target omitted.
+
 ## Add plugin-specific backend behavior
 
 Use plugin RPC only for work that is not a normal Paseo operation: reading a vendor API, accessing daemon-local resources, or keeping credentials off the client.

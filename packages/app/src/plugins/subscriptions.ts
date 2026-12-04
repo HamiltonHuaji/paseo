@@ -2,8 +2,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PluginSubscribe } from "@getpaseo/plugin/client/host";
 
 /**
- * Plugin subscriptions on the installation's client. The client re-subscribes after a reconnect;
- * the installation's lifetime releases whatever its surfaces left open.
+ * The client re-subscribes after a reconnect. Its borrowed lifetime releases any remaining
+ * subscriptions and reports a replaced target connection.
  */
 export function createPluginSubscribe(input: {
   client: Pick<DaemonClient, "observePluginRpc">;
@@ -13,17 +13,27 @@ export function createPluginSubscribe(input: {
   const { client, pluginId, lifetime } = input;
   return (method, subscriptionInput, observer) => {
     const controller = new AbortController();
-    const abort = () => controller.abort();
+    const abort = () => {
+      controller.abort();
+      if (lifetime.reason instanceof Error && lifetime.reason.name !== "AbortError")
+        observer.closed(lifetime.reason);
+    };
     lifetime.addEventListener("abort", abort, { once: true });
     controller.signal.addEventListener(
       "abort",
       () => lifetime.removeEventListener("abort", abort),
       { once: true },
     );
-    if (lifetime.aborted) controller.abort();
-    const subscription = client.observePluginRpc(pluginId, method, subscriptionInput, {
-      signal: controller.signal,
-    });
+    if (lifetime.aborted) abort();
+    let subscription: ReturnType<DaemonClient["observePluginRpc"]>;
+    try {
+      subscription = client.observePluginRpc(pluginId, method, subscriptionInput, {
+        signal: controller.signal,
+      });
+    } catch (error) {
+      controller.abort();
+      throw error;
+    }
     subscription.subscribe({
       snapshot: () => undefined,
       update: (message) => {

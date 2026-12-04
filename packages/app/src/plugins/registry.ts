@@ -8,7 +8,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
 import { resolveAppVersion } from "@/utils/app-version";
 import { createPluginClientRuntime } from "./client-runtime";
-import { createPluginSubscribe } from "./subscriptions";
+import { getPluginClientApi } from "./client-state/api";
+import { createPluginHostRpc } from "./hosts";
 import { runPluginClientBundle } from "./evaluate";
 import type { InstalledPlugin } from "./types";
 
@@ -103,16 +104,18 @@ export class PluginRegistry {
         }
         const client = options.client;
         const lifetime = new AbortController();
-        installation = {
+        const nextInstallation: InstalledPlugin = {
           lifetime,
           locale: this.dependencies.localeSource.getLocale(),
           i18n: new PluginTranslationRuntime(this.dependencies.localeSource),
           paseo: createPaseoApi(client),
-          invoke: (method, input) => client.invokePluginRpc(entry.id, method, input),
-          subscribe: createPluginSubscribe({
+          ...createPluginHostRpc({
             client,
+            serverId,
             pluginId: entry.id,
             lifetime: lifetime.signal,
+            getConnection: (target) =>
+              getPluginClientApi(nextInstallation).hosts.getConnection(target),
           }),
           id: entry.id,
           serverId,
@@ -138,6 +141,7 @@ export class PluginRegistry {
           timelineRenderers: [],
           notificationOpenHandlers: [],
         };
+        installation = nextInstallation;
         const unsubscribeTranslations = installation.i18n.subscribe(() => this.publish());
         installation.lifetime.signal.addEventListener("abort", unsubscribeTranslations, {
           once: true,

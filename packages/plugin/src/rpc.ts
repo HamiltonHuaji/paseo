@@ -26,6 +26,13 @@ interface RpcDefinition<InputSchema extends ZodType, OutputSchema extends ZodTyp
 
 const RPC_NAME = /^[a-z][a-z0-9._-]*$/;
 
+export interface PluginRpcTarget {
+  /** An App-connected host. Omit to use this plugin installation's host. */
+  serverId?: string;
+}
+
+export type PluginInvoke = (method: string, input: unknown, serverId?: string) => Promise<unknown>;
+
 export function defineRpc<InputSchema extends ZodType, OutputSchema extends ZodType>(
   definition: RpcDefinition<InputSchema, OutputSchema>,
 ): PluginRpcContract<InputSchema, OutputSchema> {
@@ -36,10 +43,11 @@ export function defineRpc<InputSchema extends ZodType, OutputSchema extends ZodT
 
 export async function callPluginRpc<InputSchema extends ZodType, OutputSchema extends ZodType>(
   contract: PluginRpcContract<InputSchema, OutputSchema>,
-  invoke: (method: string, input: unknown) => Promise<unknown>,
+  invoke: PluginInvoke,
   input: PluginWireInput<ZodInput<InputSchema>>,
+  target?: PluginRpcTarget,
 ): Promise<ZodOutput<OutputSchema>> {
-  const output = await invoke(contract.name, input);
+  const output = await invoke(contract.name, input, target?.serverId);
   return contract.output.parseAsync(output);
 }
 
@@ -85,12 +93,19 @@ export interface PluginSubscriptionObserver {
   closed(error?: Error): void;
 }
 
+export type PluginSubscribe = (
+  method: string,
+  input: unknown,
+  observer: PluginSubscriptionObserver,
+  serverId?: string,
+) => PluginSubscriptionHandle;
+
 export interface PluginSubscriptionClosed {
   /** Set when the plugin's handler failed, the plugin stopped, or an event failed validation. */
   error?: Error;
 }
 
-export interface PluginSubscribeOptions {
+export interface PluginSubscribeOptions extends PluginRpcTarget {
   /** Aborting releases the subscription. */
   signal?: AbortSignal;
   /** Runs once when the daemon closes the subscription. Not called after a release. */
@@ -99,11 +114,7 @@ export interface PluginSubscribeOptions {
 
 export function subscribePluginRpc<InputSchema extends ZodType, EventSchema extends ZodType>(
   contract: PluginSubscriptionContract<InputSchema, EventSchema>,
-  subscribe: (
-    method: string,
-    input: unknown,
-    observer: PluginSubscriptionObserver,
-  ) => PluginSubscriptionHandle,
+  subscribe: PluginSubscribe,
   input: PluginWireInput<ZodInput<InputSchema>>,
   onEvent: (event: ZodOutput<EventSchema>) => void,
   options: PluginSubscribeOptions = {},
@@ -116,7 +127,7 @@ export function subscribePluginRpc<InputSchema extends ZodType, EventSchema exte
     closed = true;
     options.onClosed?.(error ? { error } : {});
   }
-  const handle = subscribe(contract.name, input, {
+  const observer: PluginSubscriptionObserver = {
     event(event) {
       if (closed) return;
       const parsed = contract.event.safeParse(event);
@@ -125,7 +136,8 @@ export function subscribePluginRpc<InputSchema extends ZodType, EventSchema exte
       close(new Error(`Plugin subscription ${contract.name} sent an invalid event`));
     },
     closed: close,
-  });
+  };
+  const handle = subscribe(contract.name, input, observer, options.serverId);
   if (options.signal) {
     if (options.signal.aborted) handle();
     else options.signal.addEventListener("abort", () => handle(), { once: true });

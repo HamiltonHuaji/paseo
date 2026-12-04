@@ -12,22 +12,18 @@ import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 import {
   callPluginRpc,
   subscribePluginRpc,
+  type PluginInvoke,
   type PluginRpcContract,
+  type PluginRpcTarget,
+  type PluginSubscribe,
   type PluginSubscriptionContract,
   type PluginSubscriptionHandle,
-  type PluginSubscriptionObserver,
   type PluginWireInput,
 } from "../rpc.js";
 import { shallowEqual } from "./shallow.js";
 
-export type PluginSubscribe = (
-  method: string,
-  input: unknown,
-  observer: PluginSubscriptionObserver,
-) => PluginSubscriptionHandle;
-
 export interface PluginRpcContextValue {
-  invoke(method: string, input: unknown): Promise<unknown>;
+  invoke: PluginInvoke;
   subscribe: PluginSubscribe;
 }
 
@@ -43,7 +39,7 @@ export function PluginRpcProvider({
   subscribe,
 }: {
   children: ReactNode;
-  invoke(method: string, input: unknown): Promise<unknown>;
+  invoke: PluginInvoke;
   subscribe: PluginSubscribe;
 }) {
   const value = useMemo(() => ({ invoke, subscribe }), [invoke, subscribe]);
@@ -52,14 +48,15 @@ export function PluginRpcProvider({
 
 export function useRpc<InputSchema extends ZodType, OutputSchema extends ZodType>(
   contract: PluginRpcContract<InputSchema, OutputSchema>,
+  { serverId }: PluginRpcTarget = {},
 ): (input: PluginWireInput<ZodInput<InputSchema>>) => Promise<ZodOutput<OutputSchema>> {
   const context = usePluginRpcContextValue();
   if (!context) throw new Error("useRpc must run inside a contributed plugin surface");
 
   return useCallback(
     (input: PluginWireInput<ZodInput<InputSchema>>) =>
-      callPluginRpc(contract, context.invoke, input),
-    [context, contract],
+      callPluginRpc(contract, context.invoke, input, { serverId }),
+    [context, contract, serverId],
   );
 }
 
@@ -78,6 +75,7 @@ export function useSubscription<InputSchema extends ZodType, EventSchema extends
   contract: PluginSubscriptionContract<InputSchema, EventSchema>,
   input: PluginWireInput<ZodInput<InputSchema>>,
   onEvent: (event: ZodOutput<EventSchema>) => void,
+  { serverId }: PluginRpcTarget = {},
 ): PluginSubscriptionState {
   const context = usePluginRpcContextValue();
   if (!context) throw new Error("useSubscription must run inside a contributed plugin surface");
@@ -98,6 +96,7 @@ export function useSubscription<InputSchema extends ZodType, EventSchema extends
         stableInput,
         (event) => onEventRef.current(event),
         {
+          serverId,
           onClosed: ({ error }) => {
             if (active) setState(error ? { status: "error", error } : CLOSED);
           },
@@ -120,7 +119,7 @@ export function useSubscription<InputSchema extends ZodType, EventSchema extends
       active = false;
       handle();
     };
-  }, [contract, subscribe, stableInput]);
+  }, [contract, subscribe, stableInput, serverId]);
 
   return state;
 }

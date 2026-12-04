@@ -393,9 +393,11 @@ installation. A server handler owns an IPC-backed daemon session for the life of
 Use plugin RPC for plugin-specific backend behavior that is not a normal Paseo operation.
 
 Host-targeted clients and discovery are owned by `packages/app/src/plugins/hosts`, with per-installation
-bindings supplied by the bundle loader. Bind the imperative getter to that installation; do not
-resolve ownership through a mutable current-plugin global. Keep observation ownership in this module
-and transport ownership in the app host runtime. See the [public host API contract](../public-docs/plugins/reference.md#discover-hosts-and-target-another-host).
+bindings supplied by the bundle loader. An explicit RPC or subscription target borrows that host's
+app connection for the calling plugin ID. The originating installation owns the borrowed subscription
+and releases it on unload or when that connection is replaced. Keep observation ownership in this
+module and transport ownership in the app host runtime.
+See the [public host API contract](../public-docs/plugins/reference.md#discover-hosts-and-target-another-host).
 
 Each subprocess gets an exclusively owned `plugin:<id>` session. That identity is reserved from
 normal clients, never resumes another session, and is cleaned immediately on exit without reconnect

@@ -117,7 +117,9 @@ export type PluginClientRuntime = Pick<
   | "subscribe"
   | "addComposerPill"
   | "addHeaderButton"
-> & { hosts: ReturnType<typeof createPluginHosts> };
+> & {
+  hosts: Pick<ReturnType<typeof createPluginHosts>, "getSnapshot" | "subscribe" | "getPaseoClient">;
+};
 
 // COMPAT(pluginReactNativeEntrypoint): added in v0.13.0, remove after 2027-04-20
 // The 0.12 entry exposed the reveal hook as well as UI components.
@@ -274,8 +276,9 @@ export function runPluginClientBundle(
       () => workspacePanelIds.delete(normalizedId),
     );
   }
+  const { hosts, ...clientCapabilities } = runtime;
   const pluginContext: PluginClientContext = {
-    ...runtime,
+    ...clientCapabilities,
     addSettingsScreen(contribution) {
       const screenId = requireId(contribution.id, "settings screen id");
       if (settingsScreenIds.has(screenId))
@@ -619,13 +622,9 @@ export function runPluginClientBundle(
         useSettings: (definition: import("@getpaseo/plugin").SettingsDefinition) =>
           useSettings(definition, id),
         openExternalUrl,
-        getPaseoClient: (serverId: string) => runtime.hosts.getPaseoClient(serverId),
+        getPaseoClient: (serverId: string) => hosts.getPaseoClient(serverId),
         useHosts: () =>
-          React.useSyncExternalStore(
-            runtime.hosts.subscribe,
-            runtime.hosts.getSnapshot,
-            runtime.hosts.getSnapshot,
-          ),
+          React.useSyncExternalStore(hosts.subscribe, hosts.getSnapshot, hosts.getSnapshot),
       };
     if (name === "@tanstack/react-query") return ReactQuery;
     if (name === "zod") return Zod;

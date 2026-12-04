@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Page } from "../fixtures";
@@ -9,9 +9,35 @@ import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { pluginRequirements } from "./plugin-fixture";
 
 const id = "host-clients";
-const source = `import { useHosts, getPaseoClient, usePaseo } from "@getpaseo/plugin/client";
+const contracts = `import { defineRpc, defineSubscription } from "@getpaseo/plugin";
+import { z } from "zod";
+const who = defineRpc({ name: "host.who", input: z.object({}), output: z.string() });
+const watch = defineSubscription({ name: "host.watch", input: z.object({}), event: z.string() });
+`;
+const source = `${contracts}
+import { useHosts, getPaseoClient, usePaseo, useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { useState } from "react";
 import { View, Text, Pressable } from "react-native";
+function HostEvents({ serverId }) {
+  const [event, setEvent] = useState("");
+  useSubscription(watch, {}, setEvent, { serverId });
+  return <Text>{"Event:" + event}</Text>;
+}
+function HostRpc({ serverId, label }) {
+  const query = useRpc(who, { serverId });
+  const [result, setResult] = useState("");
+  const [watching, setWatching] = useState(false);
+  async function call() {
+    try { setResult(await query({})); }
+    catch (error) { setResult(error.message); }
+  }
+  return <View>
+    <Pressable accessibilityRole="button" onPress={call}><Text>{"RPC " + label}</Text></Pressable>
+    {serverId && <Pressable accessibilityRole="button" onPress={() => setWatching(!watching)}><Text>{"Watch " + label}</Text></Pressable>}
+    <Text>{result}</Text>
+    {watching && <HostEvents serverId={serverId} />}
+  </View>;
+}
 export default function contribute(plugin) {
   function Surface() {
     const hosts = useHosts();
@@ -37,7 +63,9 @@ export default function contribute(plugin) {
         <Text>{host.label + ":" + host.status}</Text>
         <Pressable accessibilityRole="button" onPress={() => disposeHost(host.serverId)}><Text>{"Dispose " + host.label}</Text></Pressable>
         <Pressable accessibilityRole="button" onPress={() => read(host.serverId)}><Text>{"Read " + host.label}</Text></Pressable>
+        <HostRpc serverId={host.serverId} label={host.label} />
       </View>)}
+      <HostRpc label="selected" />
       <Pressable accessibilityRole="button" onPress={() => read()}><Text>Read selected</Text></Pressable>
       <Pressable accessibilityRole="button" onPress={() => read("missing")}><Text>Read missing</Text></Pressable>
       <Text>{result}</Text>
@@ -48,6 +76,16 @@ export default function contribute(plugin) {
   plugin.addSidebarItem({ id: "main", title: "Host clients", icon: "Server", surface: "main" });
   return () => {};
 }`;
+
+function serverSource(label: string) {
+  const value = JSON.stringify(label);
+  return `${contracts}
+export default function contribute(server) {
+  server.handle(who, () => ${value});
+  server.handle(watch, (_input, { push }) => { void push(${value}); });
+  return () => {};
+}`;
+}
 
 function observeSubscriptionReleases(page: Page, port: number) {
   const released = new Set<string>();
@@ -80,6 +118,7 @@ export async function installHostClientsScenario(page: Page) {
   });
   const previous = await primary.getDaemonConfig();
   const releases = observeSubscriptionReleases(page, secondary.port);
+  const manifest = JSON.stringify({ id, requirements: pluginRequirements });
   async function close() {
     await remote.close().catch(() => undefined);
     await secondary.close();
@@ -90,11 +129,9 @@ export async function installHostClientsScenario(page: Page) {
   }
   try {
     await remote.patchDaemonConfig({ pluginsEnabled: false });
-    await writeFile(
-      path.join(directory, "paseo-plugin.json"),
-      JSON.stringify({ id, requirements: pluginRequirements }),
-    );
+    await writeFile(path.join(directory, "paseo-plugin.json"), manifest);
     await writeFile(path.join(directory, "index.client.tsx"), source);
+    await writeFile(path.join(directory, "index.server.ts"), serverSource("primary-rpc"));
     await primary.patchDaemonConfig({ pluginsEnabled: true });
     await primary.installDirectoryPlugin(directory);
     await gotoAppShell(page);
@@ -143,6 +180,25 @@ export async function installHostClientsScenario(page: Page) {
       ).toBeVisible();
     },
     restartSecondary: () => secondary.restart(),
+    async installSecondaryRpc() {
+      const secondaryDirectory = path.join(directory, "secondary");
+      await mkdir(secondaryDirectory);
+      await writeFile(path.join(secondaryDirectory, "paseo-plugin.json"), manifest);
+      await writeFile(
+        path.join(secondaryDirectory, "index.server.ts"),
+        serverSource("secondary-rpc"),
+      );
+      const client = await connectNewWorkspaceDaemonClient({
+        port: secondary.port,
+        ownProjects: false,
+      });
+      try {
+        await client.patchDaemonConfig({ pluginsEnabled: true });
+        await client.installDirectoryPlugin(secondaryDirectory);
+      } finally {
+        await client.close();
+      }
+    },
     async disconnectSecondary() {
       await secondary.close();
       await expect(

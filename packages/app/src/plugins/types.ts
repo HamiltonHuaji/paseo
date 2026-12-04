@@ -81,8 +81,8 @@ export interface InstalledPlugin extends EvaluatedPlugin {
   i18n: import("@getpaseo/plugin/client/host").PluginTranslationRuntime;
   /** The plugin's one Paseo client, `usePaseo()` in every surface; disposed at teardown. */
   paseo: PaseoApi;
-  /** Calls one of the plugin's server RPC methods on its host. */
-  invoke(method: string, input: unknown): Promise<unknown>;
+  /** Calls a server RPC for this plugin ID, using the installation host by default. */
+  invoke: import("@getpaseo/plugin/client/host").PluginInvoke;
   /** Subscribes to one of the plugin's server subscriptions; released with the lifetime. */
   subscribe: import("@getpaseo/plugin/client/host").PluginSubscribe;
   serverId: string;
