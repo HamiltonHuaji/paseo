@@ -1,3 +1,4 @@
+import type { PortForward, PortForwardState } from "@getpaseo/client/internal/port-forwarding";
 import type { DaemonPackageDownload, DaemonUpdatePackage } from "@getpaseo/protocol/daemon-updates";
 import { Platform } from "react-native";
 import { getElectronHost } from "@/desktop/electron/host";
@@ -295,6 +296,13 @@ export interface DesktopHostBridge {
   dialog?: DesktopDialogBridge;
   notification?: DesktopNotificationBridge;
   opener?: DesktopOpenerBridge;
+  ports?: {
+    list(serverId: string): Promise<PortForwardState[]>;
+    add(input: Omit<PortForward, "id" | "enabled">): Promise<void>;
+    change(input: { id: string; action: "start" | "stop" | "remove" }): Promise<void>;
+    restore(serverId: string): Promise<void>;
+    hosts(serverIds: string[]): Promise<void>;
+  };
   tunnel?: DesktopTunnelBridge;
   viewerHttp?: DesktopViewerHttpBridge;
   editor?: DesktopEditorBridge;

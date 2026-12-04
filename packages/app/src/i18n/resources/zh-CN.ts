@@ -4,6 +4,33 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
+  ports: {
+    edit: "编辑转发",
+    save: "保存",
+    title: "转发端口",
+    info: "在此桌面监听本地 TCP 端口，通过此 Host 访问目标。重新连接后恢复已启用的端口；退出 Paseo 后停止转发。",
+    target: "目标地址",
+    localPort: "本地端口（可选）",
+    automatic: "自动分配",
+    name: "名称（可选）",
+    invalid: "请输入端口、主机:端口或 HTTP 源地址，本地端口须为 1–65535。",
+    cancel: "取消",
+    add: "转发端口",
+    stopped: "已停止",
+    waiting: "等待 Host",
+    listening: "监听中",
+    failed: "连接错误",
+    copied: "已复制",
+    copy: "复制地址",
+    open: "在浏览器打开",
+    start: "启动转发",
+    stop: "停止转发",
+    remove: "删除转发",
+    loading: "正在加载端口…",
+    empty: "从此桌面访问 Host 网络中的服务。",
+    address: "本地访问地址",
+    status: "状态",
+  },
   pluginCombobox: {
     searching: "搜索中…",
     empty: "无结果",

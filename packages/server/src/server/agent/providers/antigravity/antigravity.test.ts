@@ -1,5 +1,8 @@
 import { createServer, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import pino from "pino";
@@ -11,6 +14,13 @@ import { AntigravityClient, nativeHandle } from "./client.js";
 import { NativeStep, type NativeState } from "./native-schema.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import { interactionResponse, pendingInteraction } from "./permissions.js";
+
+import { AntigravityHub } from "./hub.js";
+import {
+  createManagedProcessRegistry,
+  createSystemManagedProcessTable,
+} from "../../../managed-processes/managed-processes.js";
+import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 
 const releases: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -239,6 +249,87 @@ async function sessionFor(runtime: Awaited<ReturnType<typeof fixture>>) {
   releases.push(() => session.close());
   return { session, hub };
 }
+
+async function slowStartingHub(stall = false) {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-startup-"));
+  releases.push(() => rm(directory, { recursive: true, force: true }));
+  const script = path.join(directory, "hub.cjs");
+  const received = path.join(directory, "status-received");
+  await writeFile(
+    script,
+    `const { createServer } = require("node:http");
+const { writeFileSync } = require("node:fs");
+const port = Number(process.argv.find(arg => arg.startsWith("--hub-port=")).split("=")[1]);
+createServer((req, res) => {
+  req.resume();
+  res.writeHead(200, { "Content-Type": "application/json" });
+  res.flushHeaders();
+  if (req.url.endsWith("/GetStatus")) {
+    writeFileSync(${JSON.stringify(received)}, String(process.pid));
+    if (!${stall}) setTimeout(() => res.end("{}"), 1500);
+  } else res.end("{}");
+}).listen(port, "127.0.0.1");
+`,
+  );
+  const logger = pino({ enabled: false });
+  const processes = createSystemManagedProcessTable();
+  const registry = createManagedProcessRegistry({
+    paseoHome: directory,
+    processTable: processes,
+    terminateProcess: terminateWithTreeKill,
+    logger,
+  });
+  return {
+    received,
+    registry,
+    processes,
+    start: (signal?: AbortSignal) =>
+      AntigravityHub.start({
+        cwd: directory,
+        paseoHome: directory,
+        managedProcesses: registry,
+        logger,
+        signal,
+        runtimeSettings: {
+          command: { mode: "replace", argv: [process.execPath, script] },
+          env: { HOME: directory, USERPROFILE: directory },
+        },
+      }),
+  };
+}
+
+describe("native Antigravity Hub startup", () => {
+  it("allows a cold health response to take more than one second within the startup deadline", async () => {
+    const startup = await slowStartingHub();
+    const hub = await startup.start();
+    releases.push(() => hub.close());
+    const records = await startup.registry.list();
+    expect(records).toHaveLength(1);
+    expect(records[0]!.pid).toBe(Number(await readFile(startup.received, "utf8")));
+    expect(hub.signal.aborted).toBe(false);
+    await hub.close();
+    expect(await startup.registry.list()).toEqual([]);
+  });
+
+  it("cancels an initializing Hub and releases its owned process", async () => {
+    const startup = await slowStartingHub(true);
+    const controller = new AbortController();
+    const starting = startup.start(controller.signal);
+    const rejected = expect(starting).rejects.toThrow("Startup cancelled by caller");
+    let pid = 0;
+    try {
+      await vi.waitFor(async () => {
+        pid = Number(await readFile(startup.received, "utf8"));
+        expect(pid).toBeGreaterThan(0);
+      });
+    } finally {
+      controller.abort(new Error("Startup cancelled by caller"));
+      await rejected;
+    }
+    expect(await startup.registry.list()).toEqual([]);
+    expect(await startup.processes.inspect(pid)).toEqual({ status: "not-found" });
+  });
+});
 
 describe("native Antigravity history", () => {
   it("reads an active conversation on its existing Hub without owning or stopping it", async () => {
@@ -959,6 +1050,16 @@ async function multiConversationHub() {
 }
 
 describe("shared native Antigravity Hub", () => {
+  it("lists unsupported native commands without starting a Hub or creating a conversation", async () => {
+    const openHub = vi.fn(async () => multiConversationHub());
+    const client = new AntigravityClient({ logger: pino({ enabled: false }), openHub });
+    releases.push(() => client.shutdown());
+    await expect(client.listCommands()).resolves.toEqual([]);
+    expect(openHub).not.toHaveBeenCalled();
+    const { session } = await sessionFor(await fixture());
+    await expect(session.listCommands()).resolves.toEqual([]);
+  });
+
   it("shares one Hub across concurrent sessions, forks, rewinds, and catalog reads until the last lease closes", async () => {
     const started: Array<Awaited<ReturnType<typeof multiConversationHub>>> = [];
     const openHub = vi.fn(async () => {

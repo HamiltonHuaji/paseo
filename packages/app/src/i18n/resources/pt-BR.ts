@@ -4,6 +4,7 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ptBR: TranslationResources = {
+  ports: en.ports,
   pluginCombobox: {
     searching: "Pesquisando…",
     empty: "Nenhum resultado",

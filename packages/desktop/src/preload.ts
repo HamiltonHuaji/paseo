@@ -118,6 +118,13 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
   opener: {
     openUrl: (url: string) => ipcRenderer.invoke("paseo:opener:openUrl", url),
   },
+  ports: {
+    list: (serverId: string) => ipcRenderer.invoke("paseo:ports:list", serverId),
+    add: (input: unknown) => ipcRenderer.invoke("paseo:ports:add", input),
+    change: (input: unknown) => ipcRenderer.invoke("paseo:ports:change", input),
+    restore: (serverId: string) => ipcRenderer.invoke("paseo:ports:restore", serverId),
+    hosts: (serverIds: string[]) => ipcRenderer.invoke("paseo:ports:hosts", serverIds),
+  },
   tunnel: {
     ensure: (input: {
       serverId: string;

@@ -3,6 +3,33 @@ import { pluginGallery } from "./plugin-gallery";
 import { sessionCanvas } from "./session-canvas";
 import { heartbeatSettings } from "./heartbeat-settings";
 export const en = {
+  ports: {
+    edit: "Edit forwarding",
+    save: "Save",
+    title: "Forwarded ports",
+    info: "Local TCP ports on this desktop, forwarded through this Host. Enabled ports restore when Paseo reconnects. Closing Paseo stops forwarding.",
+    target: "Target",
+    localPort: "Local port (optional)",
+    automatic: "Automatic",
+    name: "Label (optional)",
+    invalid: "Enter a port, host:port, or HTTP origin, and a local port between 1 and 65535.",
+    cancel: "Cancel",
+    add: "Forward a port",
+    stopped: "Stopped",
+    waiting: "Waiting for Host",
+    listening: "Listening",
+    failed: "Connection error",
+    copied: "Copied",
+    copy: "Copy address",
+    open: "Open in browser",
+    start: "Start forwarding",
+    stop: "Stop forwarding",
+    remove: "Remove forwarding",
+    loading: "Loading ports…",
+    empty: "Access this Host’s services from your desktop.",
+    address: "Forwarded address",
+    status: "Status",
+  },
   pluginCombobox: {
     searching: "Searching…",
     empty: "No results",

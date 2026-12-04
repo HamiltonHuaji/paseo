@@ -104,6 +104,39 @@ export function installBrowserProxyRendererBridge(): void {
   });
 
   const store = getHostRuntimeStore();
+  const portGenerations = new Map<string, number>();
+  let portHostIds = "";
+  const restorePorts = () => {
+    const hosts = store.getHosts();
+    const hostIds = hosts.map((host) => host.serverId);
+    const hostKey = JSON.stringify(hostIds);
+    if (hostKey !== portHostIds) {
+      portHostIds = hostKey;
+      void desktop.ports
+        ?.hosts(hostIds)
+        .catch((error) => console.warn("[ports] Host sync failed", error));
+    }
+    for (const host of hosts) {
+      const runtime = store.getSnapshot(host.serverId);
+      if (runtime?.connectionStatus !== "online") {
+        portGenerations.delete(host.serverId);
+        continue;
+      }
+      if (portGenerations.get(host.serverId) === runtime.clientGeneration) continue;
+      portGenerations.set(host.serverId, runtime.clientGeneration);
+      void desktop.ports
+        ?.list(host.serverId)
+        .then(async (ports) => {
+          if (!ports.some((entry) => entry.record.enabled)) return undefined;
+          const prepared = await prepareHostBrowserPartition(host.serverId);
+          if (prepared.ok && prepared.isRemoteHost) await desktop.ports?.restore(host.serverId);
+          return undefined;
+        })
+        .catch((error) => console.warn("[ports] Restore failed", error));
+    }
+  };
+  restorePorts();
+  store.subscribeAll(restorePorts);
   store.subscribeAll(() => {
     const currentHosts = new Set(store.getHosts().map((host) => host.serverId));
     for (const serverId of trackedHostIds) {

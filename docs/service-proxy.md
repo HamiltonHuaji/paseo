@@ -2,6 +2,31 @@
 
 Paseo proxies HTTP traffic to services running inside your workspaces. Localhost service URLs are always enabled; optional public aliases and a separate service-only listener can be layered on through config.
 
+## Desktop port forwarding
+
+In Desktop, open **Settings → Host → Devices → Forwarded ports**. Add a port
+(`3000` means the daemon's `127.0.0.1:3000`), `host:port`, or an HTTP(S) origin.
+Copy the forwarded address or open it in an external browser. Each listener binds
+only to this desktop's `127.0.0.1`; other local programs can use it too.
+
+Records belong to the desktop and Host, independently of workspaces. Enabled
+records restore when the Host reconnects; stopped records stay stopped. Closing
+the settings page keeps forwarding; quitting Desktop closes listeners. Automatic
+port assignments are remembered. A conflicting saved or requested port reports an
+error; edit the local port or clear it to allocate another. Editing an active
+forward closes its existing connections.
+
+Forwarding uses the official `networkTunnel` ticket and multiplexed TCP transport
+shared with the desktop browser proxy. Direct TCP, SSH and relay connections use
+that transport's existing capability and destination policy. Multi-hop routed
+Hosts are unsupported. Viewer HTTP streaming and the fork's older TCP tunnel stay
+independent. Android and browser clients do not expose this manager.
+
+“Listening” reports the local listener, not the health of the target application.
+Target failures appear on the row when a client connects. TCP forwarding preserves
+bytes: applications with absolute internal URLs still need their own public/base
+URL configuration, and HTTPS retains the target's certificate validation.
+
 ## How it works
 
 When a `paseo.json` script of `"type": "service"` starts, Paseo assigns it a local port and registers a route in the service proxy. Incoming requests whose `Host` header matches the script's generated hostname are forwarded to that port. HTTP requests, WebSocket upgrades, and service health checks select the reachable IPv4 or IPv6 loopback address. Services can bind to `127.0.0.1` or `::1` without changing their proxy URL.

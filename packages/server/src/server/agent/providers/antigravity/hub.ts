@@ -122,18 +122,20 @@ export class AntigravityHub {
       while (true) {
         signal.throwIfAborted();
         try {
+          // A cold Hub can accept HTTP before GetStatus finishes initializing.
+          // Let that response use the shared 30-second startup deadline.
           await hub.rpc.call({
             method: "GetStatus",
             body: {},
             schema: z.object({}),
             signal,
-            timeoutMs: 1000,
           });
           await ensureHubAuthenticatedFromCli(
             hub.rpc,
             resolveAntigravityHomeDir(options.runtimeSettings),
             signal,
           ).catch(() => false);
+          signal.throwIfAborted();
           return hub;
         } catch (error) {
           signal.throwIfAborted();

@@ -28,10 +28,14 @@ The fork implements Antigravity directly in core, like Codex. Keep its provider 
 AGY 1.5.20 (embedded server 2.36.0). Its setup is in the
 [Antigravity guide](../public-docs/supported-providers/antigravity.md).
 
-A root session owns its Hub process group; native subagents borrow that Hub. An independent
-fork owns another Hub. Read an active conversation through its owning Hub. Use temporary Hubs
-for closed history and catalogue operations, and release them afterward. Keep native conversations
-and artifacts outside Paseo runtime cleanup.
+The daemon shares one Hub process group across sessions, forks, history and catalogue reads.
+Release it after the last lease closes. Read an active conversation through its owning Hub;
+another Hub can compete for native execution ownership. Keep native conversations and artifacts
+outside Paseo runtime cleanup.
+
+Cold startup can accept HTTP before its health response is ready. Give that response the whole
+30-second startup budget; a one-second health probe can repeatedly kill a healthy initializing
+Hub when an idle session resumes. Command discovery must not create throwaway native conversations.
 
 `--hub` alone does not select Hub mode in this version: the launch also requires
 `AGY_ENABLE_HUB=1`. Use `--app_data_dir=antigravity-cli` to share the CLI's conversation store.

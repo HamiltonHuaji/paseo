@@ -12,6 +12,7 @@ import type {
   AgentResumeSessionOptions,
   AgentSession,
   AgentSessionConfig,
+  AgentSlashCommand,
   FetchCatalogOptions,
   ImportProviderSessionContext,
   ImportProviderSessionInput,
@@ -101,6 +102,12 @@ export class AntigravityClient implements AgentClient {
   private readonly shutdownSignal = new AbortController();
   private readonly catalogs = new WeakMap<AntigravityHub["rpc"], z.infer<typeof ModelResponse>>();
   constructor(private readonly options: ClientOptions) {}
+
+  async listCommands(): Promise<AgentSlashCommand[]> {
+    // Without this provider-level result, command discovery creates a throwaway
+    // native conversation before discovering that session commands are unsupported.
+    return [];
+  }
 
   private async startSharedHub(): Promise<SharedHubEntry> {
     this.shutdownSignal.signal.throwIfAborted();

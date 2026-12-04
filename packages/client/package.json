@@ -58,6 +58,10 @@
     "./internal/daemon-tunnel": {
       "types": "./dist/daemon-tunnel.d.ts",
       "default": "./dist/daemon-tunnel.js"
+    },
+    "./internal/port-forwarding": {
+      "types": "./dist/port-forwarding.d.ts",
+      "default": "./dist/port-forwarding.js"
     }
   },
   "publishConfig": {

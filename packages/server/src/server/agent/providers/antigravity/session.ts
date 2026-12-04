@@ -11,6 +11,7 @@ import type {
   AgentRunResult,
   AgentSession,
   AgentSessionConfig,
+  AgentSlashCommand,
   AgentStreamEvent,
   AgentTimelineItem,
   SteerActiveTurnOptions,
@@ -125,6 +126,10 @@ export class AntigravitySession implements AgentSession {
   }
   get id(): string {
     return this.handle.sessionId;
+  }
+
+  async listCommands(): Promise<AgentSlashCommand[]> {
+    return [];
   }
 
   async initialize(): Promise<void> {

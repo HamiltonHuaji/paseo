@@ -1,3 +1,4 @@
+import { registerPortHandlers, closePortForwarders } from "./features/tunnels/ports.js";
 import { registerDaemonPackageIpc } from "./features/daemon-package.js";
 import { registerSkillRepositoryIpc } from "./features/skill-repositories/ipc.js";
 import { protectConsoleStreams } from "./diagnostics/console-streams.js";
@@ -1014,6 +1015,7 @@ async function bootstrap(): Promise<void> {
   registerDaemonPackageIpc();
   registerBrowserAutomationIpc();
   browserProxy.registerIpc();
+  registerPortHandlers(browserProxy.manager);
 
   // In-app "Open in new window": opens a window that lands on the given project
   // via the same open-project flow as a CLI launch (no move, no ownership).
@@ -1075,9 +1077,11 @@ const quitLifecycle = createQuitLifecycle({
   app,
   closeTransportSessions: () => {
     closeAllTransportSessions();
-    void browserProxy.dispose().catch((error) => {
-      log.warn("[browser-proxy] failed to dispose browser proxies on quit", error);
-    });
+    void closePortForwarders()
+      .then(() => browserProxy.dispose())
+      .catch((error) => {
+        log.warn("[browser-proxy] failed to dispose browser proxies on quit", error);
+      });
   },
   stopDesktopManagedDaemonIfNeeded: () =>
     stopDesktopManagedDaemonOnQuitIfNeeded({

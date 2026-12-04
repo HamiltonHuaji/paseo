@@ -4,6 +4,7 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
+  ports: en.ports,
   pluginCombobox: {
     searching: "Recherche…",
     empty: "Aucun résultat",

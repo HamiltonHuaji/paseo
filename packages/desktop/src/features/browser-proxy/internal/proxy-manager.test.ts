@@ -173,6 +173,45 @@ describe("BrowserProxyManager", () => {
     }
   });
 
+  test("forwards an external TCP client through the official mux without a browser or SOCKS handshake", async () => {
+    const echo = createEchoTunnelWire();
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => false,
+      requestTicket: async () => "ticket",
+      openTunnelWire: async () => echo.wire,
+      getSessionForPartition: () => createFakeSession(),
+    });
+    managers.push(manager);
+    await manager.ensureHostProxy({
+      serverId: "ports-host",
+      target: { type: "directTcp", endpoint: "10.0.0.1:6767" },
+    });
+    const server = net.createServer({ allowHalfOpen: true }, (socket) => {
+      socket.pause();
+      void manager
+        .forwardSocket("ports-host", "10.1.98.195", 43214, socket)
+        .catch(socket.destroy.bind(socket));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing listener");
+      const response = await new Promise<string>((resolve, reject) => {
+        const client = net.connect(address.port, "127.0.0.1");
+        const chunks: Buffer[] = [];
+        client.on("error", reject);
+        client.on("data", (chunk) => chunks.push(chunk));
+        client.on("end", () => resolve(Buffer.concat(chunks).toString()));
+        client.on("connect", () => client.end("external-browser"));
+      });
+      expect(response).toBe("ECHO:external-browser");
+      expect(echo.openedTargets).toEqual([{ host: "10.1.98.195", port: 43214 }]);
+    } finally {
+      await manager.disposeAll();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   test("configures fixed-port SOCKS5 + session proxy, verifies resolveProxy, and keeps the same port across tunnel reconnect", async () => {
     const sessionsByPartition = new Map<string, ReturnType<typeof createFakeSession>>();
     const wires: Array<ReturnType<typeof createEchoTunnelWire>> = [];

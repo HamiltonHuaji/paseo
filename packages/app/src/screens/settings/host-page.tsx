@@ -1,3 +1,4 @@
+import { PortForwardingSection } from "@/desktop/ports";
 import { ManagedDaemonUpdateCard } from "./daemon-update-card";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import {
@@ -243,7 +244,12 @@ export function HostDevicesPage({ serverId }: { serverId: string }) {
     return <HostNotFound />;
   }
 
-  return <WaysToConnect serverId={serverId} />;
+  return (
+    <View>
+      <PortForwardingSection serverId={serverId} />
+      <WaysToConnect serverId={serverId} />
+    </View>
+  );
 }
 
 export function HostToolsPage({ serverId }: { serverId: string }) {

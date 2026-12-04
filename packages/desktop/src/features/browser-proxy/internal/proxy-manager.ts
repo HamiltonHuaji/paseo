@@ -57,6 +57,7 @@ export interface EnsureHostProxyInput {
 }
 
 export interface BrowserProxyManager {
+  forwardSocket(serverId: string, host: string, port: number, socket: Socket): Promise<void>;
   ensureHostProxy(input: EnsureHostProxyInput): Promise<BrowserProxyStatusSnapshot>;
   updateHostProxyTarget(input: { serverId: string; target: BrowserProxyTarget }): void;
   getHostProxyStatus(serverId: string): BrowserProxyStatusSnapshot | null;
@@ -516,7 +517,25 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     verifySocketOwner.dispose?.();
   }
 
+  async function forwardSocket(
+    serverId: string,
+    host: string,
+    port: number,
+    socket: Socket,
+  ): Promise<void> {
+    const entry = entriesByServerId.get(serverId);
+    if (!entry || entry.disposed) throw new Error("Host tunnel is not connected");
+    entry.activeSockets.add(socket);
+    socket.once("close", () => entry.activeSockets.delete(socket));
+    const mux = await ensureTunnelConnected(entry);
+    if (socket.destroyed) return;
+    const result = await mux.openStream({ host, port, socket, initialData: Buffer.alloc(0) });
+    if (!result.ok) throw new Error(result.message ?? "Target connection failed");
+    socket.resume();
+  }
+
   return {
+    forwardSocket,
     ensureHostProxy,
     updateHostProxyTarget,
     getHostProxyStatus,
