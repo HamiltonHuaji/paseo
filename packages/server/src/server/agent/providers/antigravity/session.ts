@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
+import { startBranch } from "./branch.js";
 import { z } from "zod";
 import type {
   AgentLaunchContext,
@@ -42,11 +42,9 @@ import {
 import type { AntigravityHub } from "./hub.js";
 import {
   EmptyResponse,
-  ForkResponse,
   type NativeModel,
   type NativeState,
   type NativeStep,
-  StartResponse,
   StateResponse,
   isTerminal,
   nativeError,
@@ -1083,6 +1081,7 @@ export class AntigravitySession implements AgentSession {
 
   async revertConversation(input: {
     messageId: string;
+    nativeTargetId?: string;
   }): Promise<{ rollback: () => Promise<void> }> {
     this.requireInteractive();
     if (!(await this.canStopRuntime()))
@@ -1090,36 +1089,32 @@ export class AntigravitySession implements AgentSession {
     const boundary = await resolveBoundary(this.hub.rpc, this.id, input.messageId);
     if (!boundary.step.userInput) throw new Error("Rewind requires a native user message");
     const previous = this.describePersistence();
-    let sessionId: string;
-    if (boundary.turnStart === 0) {
-      const result = await this.hub.rpc.call({
-        method: "StartCascade",
-        schema: StartResponse,
-        body: {
-          workspaceUris: [pathToFileURL(this.config.cwd).href],
-          source: "CORTEX_TRAJECTORY_SOURCE_CLI",
-          customAgentSpec: sessionSpec(
-            this.baseSpec,
-            this.config,
-            this.options.launchContext,
-            this.previousServerNames,
-          ),
-        },
-      });
-      sessionId = result.cascadeId;
-    } else {
-      const result = await this.hub.rpc.call({
-        method: "ForkConversation",
-        schema: ForkResponse,
-        body: {
-          sourceCascadeId: this.id,
-          forkAtStepIndex: boundary.turnStart - 1,
-          targetForkWorkspace: "FORK_TARGET_CURRENT_WORKSPACE",
-          sourceWorkspaceUris: [pathToFileURL(this.config.cwd).href],
-        },
-      });
-      sessionId = result.newCascadeId;
-    }
+    delete previous.metadata?.rewindPending;
+    const targetId = input.nativeTargetId ?? randomUUID();
+    this.handle = {
+      ...previous,
+      metadata: {
+        ...previous.metadata,
+        rewindPending: { messageId: input.messageId, nativeTargetId: targetId },
+      },
+    };
+    const sessionId = await startBranch(this.rpc, {
+      targetId,
+      parent:
+        boundary.turnStart === 0
+          ? undefined
+          : {
+              conversationId: this.id,
+              stepIndex: boundary.turnStart - 1,
+            },
+      cwd: this.config.cwd,
+      spec: sessionSpec(
+        this.baseSpec,
+        this.config,
+        this.options.launchContext,
+        this.previousServerNames,
+      ),
+    });
     await this.switchBranch({
       ...previous,
       sessionId,

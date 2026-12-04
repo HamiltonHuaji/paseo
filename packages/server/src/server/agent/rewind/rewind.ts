@@ -1,6 +1,22 @@
-import type { AgentSession } from "../agent-sdk-types.js";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import type { AgentPersistenceHandle, AgentSession } from "../agent-sdk-types.js";
 
 export type RewindMode = "conversation" | "files" | "both";
+
+export function reserveRewindTarget(
+  handle: AgentPersistenceHandle | null | undefined,
+  mode: RewindMode,
+  messageId: string,
+): { nativeTargetId?: string } {
+  if (handle?.provider !== "antigravity" || mode !== "conversation") return {};
+  const pending = z
+    .object({ messageId: z.string(), nativeTargetId: z.string().uuid() })
+    .safeParse(handle.metadata?.rewindPending);
+  if (pending.success && pending.data.messageId === messageId)
+    return { nativeTargetId: pending.data.nativeTargetId };
+  return { nativeTargetId: randomUUID() };
+}
 
 export class RewindCapabilityError extends Error {
   constructor(mode: RewindMode) {
@@ -11,14 +27,17 @@ export class RewindCapabilityError extends Error {
 
 export async function invokeRewindCapability(
   session: AgentSession,
-  input: { messageId: string; mode: RewindMode },
+  input: { messageId: string; mode: RewindMode; nativeTargetId?: string },
 ): Promise<void | { rollback: () => Promise<void> }> {
   switch (input.mode) {
     case "conversation":
       if (!session.capabilities.supportsRewindConversation || !session.revertConversation) {
         throw new RewindCapabilityError(input.mode);
       }
-      return session.revertConversation({ messageId: input.messageId });
+      return session.revertConversation({
+        messageId: input.messageId,
+        ...(input.nativeTargetId && { nativeTargetId: input.nativeTargetId }),
+      });
     case "files":
       if (!session.capabilities.supportsRewindFiles || !session.revertFiles) {
         throw new RewindCapabilityError(input.mode);

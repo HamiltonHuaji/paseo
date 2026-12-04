@@ -125,7 +125,7 @@ import {
   type ForegroundTurnWaiter,
   type PendingForegroundRun,
 } from "./agent-run-state.js";
-import { invokeRewindCapability, type RewindMode } from "./rewind/rewind.js";
+import { invokeRewindCapability, reserveRewindTarget, type RewindMode } from "./rewind/rewind.js";
 import { parseAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 import {
@@ -436,6 +436,7 @@ function initialConversationMetadata(
 }
 
 export interface CreateAgentOptions {
+  nativeForkTargetId?: string;
   contextForkSourceAgentId?: string;
   contextForkBoundaryMessageId?: string;
   contextForkSourceHostId?: string;
@@ -2012,7 +2013,11 @@ export class AgentManager {
       const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
       const session = await client.forkSession(
         sourceAgent.session,
-        { boundaryMessageId, targetConfig: providerLaunchConfig },
+        {
+          boundaryMessageId,
+          targetConfig: providerLaunchConfig,
+          ...(options.nativeForkTargetId && { nativeTargetId: options.nativeForkTargetId }),
+        },
         launchContext,
       );
       try {
@@ -5001,6 +5006,7 @@ export class AgentManager {
     const previousAliases = agent.providerSessionIds;
     const previousLineage = agent.sessionLineage;
     const previousError = agent.lastError;
+    const target = reserveRewindTarget(previousPersistence, mode, providerMessageId);
     let mutation: void | { rollback: () => Promise<void> } = undefined;
     const lock = this.runs.createPendingRun(agentId);
     try {
@@ -5014,7 +5020,11 @@ export class AgentManager {
           ...agent.persistence,
           metadata: {
             ...agent.persistence.metadata,
-            rewindPending: { messageId: providerMessageId, startedAt: new Date().toISOString() },
+            rewindPending: {
+              ...target,
+              messageId: providerMessageId,
+              startedAt: new Date().toISOString(),
+            },
           },
         };
         agent.lastError =
@@ -5023,6 +5033,7 @@ export class AgentManager {
         await this.persistSnapshot(agent);
       }
       mutation = await invokeRewindCapability(agent.session, {
+        ...target,
         messageId: providerMessageId,
         mode,
       });

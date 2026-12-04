@@ -12,8 +12,9 @@ export class AntigravityRpcError extends Error {
     readonly status: number | null,
     readonly code: string,
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(`Antigravity ${method}: ${message}`);
+    super(`Antigravity ${method}: ${message}`, options);
     this.name = "AntigravityRpcError";
   }
 }
@@ -64,18 +65,22 @@ export class AntigravityRpc {
   }
 
   async call<T>(input: NativeRequest<T>): Promise<T> {
+    const timeoutMs = input.timeoutMs ?? 30_000;
     const signal = AbortSignal.any([
       this.options.signal,
-      AbortSignal.timeout(input.timeoutMs ?? 30_000),
+      AbortSignal.timeout(timeoutMs),
       ...(input.signal ? [input.signal] : []),
     ]);
-    const response = await this.open({ ...input, streaming: false, signal });
+    let response: IncomingMessage | undefined;
     try {
+      response = await this.open({ ...input, streaming: false, signal });
       const data = await readBody(response);
       if (response.statusCode !== 200) throw responseError(input.method, response, data);
       return input.schema.parse(JSON.parse(data.toString("utf8")));
+    } catch (error) {
+      throw requestError(input.method, signal, error);
     } finally {
-      response.destroy();
+      response?.destroy();
     }
   }
 
@@ -88,7 +93,7 @@ export class AntigravityRpc {
     ]);
     // Only the handshake has a deadline; an idle native subscription can remain silent.
     const timer = setTimeout(
-      () => canceled.abort(new Error("Antigravity stream handshake timed out")),
+      () => canceled.abort(new DOMException("Native stream handshake timed out", "TimeoutError")),
       input.timeoutMs ?? 30_000,
     );
     let response: IncomingMessage | undefined;
@@ -123,12 +128,27 @@ export class AntigravityRpc {
           ? "Truncated Antigravity Connect frame"
           : "Antigravity stream ended without a terminal frame",
       );
+    } catch (error) {
+      throw requestError(input.method, signal, error);
     } finally {
       clearTimeout(timer);
       canceled.abort();
       response?.destroy();
     }
   }
+}
+
+function requestError(method: string, signal: AbortSignal, error: unknown): unknown {
+  if (!signal.aborted) return error;
+  const reason: unknown = signal.reason;
+  const timedOut = reason instanceof Error && reason.name === "TimeoutError";
+  return new AntigravityRpcError(
+    method,
+    null,
+    timedOut ? "deadline_exceeded" : "cancelled",
+    reason instanceof Error ? reason.message : "Request cancelled",
+    { cause: error },
+  );
 }
 
 function validateEndFrame(method: string, value: unknown): void {

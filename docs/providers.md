@@ -47,6 +47,15 @@ not acquire execution ownership. Sending input is the execution boundary. This d
 Codex's separate `thread/read` and `thread/resume` methods, not from the product's history
 contract. Fork boundaries are inclusive native steps; a fork adds its own provenance step.
 
+Fork and rewind reserve the native conversation ID before calling `StartCascade`.
+The last parent reference identifies the copied source trajectory and inclusive step.
+A lost response can leave a finished branch on disk. Read the reserved ID through
+the owning Hub with rehydration disabled. For a boundary inherited from another
+branch, AGY can report the step's original owner in the last parent reference.
+Match that reference, the inclusive boundary, the final provenance step and idle
+state before adopting an unacknowledged copy. An inconclusive read reports the ID for recovery.
+Agent creation receipts retain their reserved ID across reconnects and daemon restarts.
+
 AGY 1.5.20 accepts per-input configuration through `customAgentSpec.builtinAgent`.
 The older outer custom-agent shape is rejected by `SendUserCascadeMessage`. Bind current
 Paseo instructions and MCP credentials on each input, including after import, resume and fork;

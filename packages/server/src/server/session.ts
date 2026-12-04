@@ -5337,6 +5337,10 @@ export class Session {
         request: intent,
         workspaceId: request.workspaceId,
         agentId: request.agentId,
+        reserveNativeForkId: request.config.provider === "antigravity" && Boolean(request.forkFrom),
+        canResumeNativeFork: Boolean(
+          request.forkFrom?.boundaryMessageId && request.workspaceId && !request.worktree,
+        ),
         hasAgent: true,
         hasPrompt: hasInitialCreationPrompt(request),
         exists: this.creationResourceExists,
@@ -5344,15 +5348,22 @@ export class Session {
           const record = await this.agentStorage.get(id);
           return record ? this.buildStoredAgentPayload(record) : null;
         },
-        createAgent: async (id, _workspace, onReady) => {
+        createAgent: async (id, _workspace, onReady, nativeForkTargetId) => {
           try {
             return await this.createSessionAgent(
               { ...request, type: "create_agent_request" },
               id,
               onReady,
               source,
+              nativeForkTargetId,
             );
           } catch (error) {
+            if (
+              error instanceof Error &&
+              "code" in error &&
+              error.code === "native_branch_outcome_unknown"
+            )
+              throw error;
             throw new WorktreeRequestError(toWorktreeWireError(error));
           }
         },
@@ -5428,6 +5439,9 @@ export class Session {
           request: intent,
           workspaceId: request.workspaceId,
           agentId: agentInput?.agentId,
+          reserveNativeForkId:
+            agentInput?.config.provider === "antigravity" && Boolean(agentInput.forkFrom),
+          canResumeNativeFork: Boolean(agentInput?.forkFrom?.boundaryMessageId),
           hasAgent: Boolean(agentInput),
           hasPrompt: hasInitialCreationPrompt(agentInput),
           exists: this.creationResourceExists,
@@ -5450,7 +5464,7 @@ export class Session {
             };
           },
           createAgent: agentInput
-            ? async (id, workspace, onReady) => {
+            ? async (id, workspace, onReady, nativeForkTargetId) => {
                 if (!workspace?.workspaceDirectory)
                   throw new Error("Created workspace has no directory");
                 const sourceCwd =
@@ -5478,6 +5492,7 @@ export class Session {
                   id,
                   onReady,
                   source,
+                  nativeForkTargetId,
                 );
               }
             : undefined,
@@ -5598,6 +5613,7 @@ export class Session {
     agentId?: string,
     onAgentReady?: (agent: AgentSnapshotPayload) => Promise<void>,
     source?: object,
+    nativeForkTargetId?: string,
   ): Promise<CreatedAgent> {
     const {
       config,
@@ -5692,6 +5708,7 @@ export class Session {
           env,
           provisionalTitle,
           forkFrom,
+          nativeForkTargetId,
           firstAgentContext,
         },
       );

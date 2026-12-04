@@ -191,10 +191,6 @@ export function foregroundIdle(state: NativeState): boolean {
 }
 export const StateResponse = z.object({ update: NativeState });
 export const StartResponse = z.object({ cascadeId: z.string().min(1) });
-export const ForkResponse = z.object({
-  newCascadeId: z.string().min(1),
-  forkedAtStepIndex: z.number().default(0),
-});
 const ModelReference = z.object({
   model: z.union([z.string(), z.number()]).optional(),
   alias: z.union([z.string(), z.number()]).optional(),

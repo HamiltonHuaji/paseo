@@ -6,7 +6,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import pino from "pino";
-import { AntigravityRpc } from "./native-rpc.js";
+import { startBranch } from "./branch.js";
+import { AntigravityRpc, AntigravityRpcError } from "./native-rpc.js";
 import { AntigravityHistoryReader, completedBoundary, messageId } from "./history.js";
 import { AntigravitySession } from "./session.js";
 import { cascadeConfig, sessionSpec } from "./configuration.js";
@@ -14,7 +15,6 @@ import { AntigravityClient, nativeHandle } from "./client.js";
 import { NativeStep, type NativeState } from "./native-schema.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import { interactionResponse, pendingInteraction } from "./permissions.js";
-
 import { AntigravityHub } from "./hub.js";
 import {
   createManagedProcessRegistry,
@@ -328,6 +328,41 @@ describe("native Antigravity Hub startup", () => {
     }
     expect(await startup.registry.list()).toEqual([]);
     expect(await startup.processes.inspect(pid)).toEqual({ status: "not-found" });
+  });
+});
+
+describe("native Antigravity request lifetime", () => {
+  it("identifies the RPC and timeout when the caller's deadline expires", async () => {
+    const controller = new AbortController();
+    controller.abort(new DOMException("History snapshot timed out", "TimeoutError"));
+    const rpc = new AntigravityRpc({ port: 1, token: "test", signal: controller.signal });
+    const result = rpc.call({ method: "GetStatus", body: {}, schema: z.object({}) });
+    await expect(result).rejects.toBeInstanceOf(AntigravityRpcError);
+    await expect(result).rejects.toMatchObject({
+      method: "GetStatus",
+      code: "deadline_exceeded",
+      message: "Antigravity GetStatus: History snapshot timed out",
+      cause: controller.signal.reason,
+    });
+  });
+
+  it("preserves the reason when an established native stream is interrupted", async () => {
+    const runtime = await fixture();
+    const controller = new AbortController();
+    const stream = runtime.rpc.stream({
+      method: "StreamAgentStateUpdates",
+      body: { conversationId: runtime.id, disableRehydration: true },
+      schema: z.unknown(),
+      signal: controller.signal,
+    });
+    expect((await stream.next()).done).toBe(false);
+    const rejected = expect(stream.next()).rejects.toMatchObject({
+      method: "StreamAgentStateUpdates",
+      code: "cancelled",
+      message: "Antigravity StreamAgentStateUpdates: Hub exited",
+    });
+    controller.abort(new Error("Hub exited"));
+    await rejected;
   });
 });
 
@@ -903,8 +938,14 @@ describe("native Antigravity input and runtime", () => {
   });
 });
 
-async function multiConversationHub() {
+async function multiConversationHub(
+  options: { failForkHistory?: boolean; dropForkResponse?: boolean } = {},
+) {
   const conversations = new Map<string, { trajectoryId: string; steps: NativeStep[] }>();
+  const parents = new Map<
+    string,
+    { conversationId: string; trajectoryId: string; stepIndex: number; referenceType: string }
+  >();
   const subscriptions = new Map<string, Set<ServerResponse>>();
   const abort = new AbortController();
   const frame = (res: ServerResponse, value: unknown) => {
@@ -935,6 +976,7 @@ async function multiConversationHub() {
       executorLoopStatus: "CASCADE_RUN_STATUS_IDLE",
       fullyIdle: true,
       mainTrajectoryUpdate: {
+        parentReferences: parents.has(id) ? [parents.get(id)!] : [],
         stepsUpdate: {
           indices: page.map((_, offset) => start + offset),
           steps: page,
@@ -949,6 +991,45 @@ async function multiConversationHub() {
       },
     };
   };
+  const startCascade = (body: Record<string, unknown>, res: ServerResponse) => {
+    const cascadeId = z.string().optional().parse(body.cascadeId) ?? randomUUID();
+    if (conversations.has(cascadeId)) {
+      res.writeHead(409);
+      res.end(JSON.stringify({ message: "conversation already exists" }));
+      return;
+    }
+    const base = z
+      .object({
+        forkFrom: z.object({
+          cascadeId: z.string(),
+          stepIndex: z.number(),
+          referenceType: z.string(),
+        }),
+      })
+      .optional()
+      .parse(body.baseTrajectoryIdentifier);
+    let steps: NativeStep[] = [];
+    if (base) {
+      const from = base.forkFrom;
+      const source = conversations.get(from.cascadeId)!;
+      steps = structuredClone(source.steps.slice(0, from.stepIndex + 1));
+      steps.push({ type: "CORTEX_STEP_TYPE_SYSTEM_MESSAGE", status: "CORTEX_STEP_STATUS_DONE" });
+      const origin = source.steps[from.stepIndex]?.metadata?.sourceTrajectoryStepInfo;
+      parents.set(cascadeId, {
+        conversationId: origin?.cascadeId ?? from.cascadeId,
+        trajectoryId: origin?.trajectoryId ?? source.trajectoryId,
+        stepIndex: origin?.stepIndex ?? from.stepIndex,
+        referenceType: from.referenceType,
+      });
+    }
+    conversations.set(cascadeId, { trajectoryId: randomUUID(), steps });
+    if (base && options.dropForkResponse) {
+      res.destroy();
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ cascadeId }));
+  };
   const handleRequest = async (
     req: Parameters<Parameters<typeof createServer>[0]>[0],
     res: ServerResponse,
@@ -961,26 +1042,7 @@ async function multiConversationHub() {
       .record(z.string(), z.unknown())
       .parse(JSON.parse(buffer.subarray(streaming ? 5 : 0).toString()));
     const method = req.url!.split("/").at(-1)!;
-    if (method === "StartCascade") {
-      const cascadeId = randomUUID();
-      conversations.set(cascadeId, { trajectoryId: randomUUID(), steps: [] });
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ cascadeId }));
-      return;
-    }
-    if (method === "ForkConversation") {
-      const sourceId = z.string().parse(body.sourceCascadeId);
-      const at = z.number().parse(body.forkAtStepIndex);
-      const source = conversations.get(sourceId)!;
-      const newCascadeId = randomUUID();
-      conversations.set(newCascadeId, {
-        trajectoryId: randomUUID(),
-        steps: structuredClone(source.steps.slice(0, at + 1)),
-      });
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ newCascadeId, forkedAtStepIndex: at }));
-      return;
-    }
+    if (method === "StartCascade") return startCascade(body, res);
     if (method === "GetCascadeModelConfigData") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ clientModelConfigs: [model] }));
@@ -988,6 +1050,11 @@ async function multiConversationHub() {
     }
     if (method === "StreamAgentStateUpdates") {
       const id = z.string().parse(body.conversationId);
+      if (options.failForkHistory && parents.has(id)) {
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ message: "Fork history unavailable" }));
+        return;
+      }
       res.writeHead(200, { "Content-Type": "application/connect+json" });
       frame(res, {
         update: snapshot(
@@ -1060,10 +1127,40 @@ describe("shared native Antigravity Hub", () => {
     await expect(session.listCommands()).resolves.toEqual([]);
   });
 
+  it("reports the created native identity when opening a fork fails and keeps its source usable", async () => {
+    const hub = await multiConversationHub({ failForkHistory: true });
+    const client = new AntigravityClient({
+      logger: pino({ enabled: false }),
+      openHub: async () => hub,
+    });
+    releases.push(() => client.shutdown());
+    const config = { provider: "antigravity", cwd: "/workspace", model: "test" };
+    const source = await client.createSession(config);
+    await source.run("Base turn");
+    const reader = await client.openHistoryReader(source.describePersistence(), config);
+    const page = await reader.readBefore();
+    await reader.close();
+    const boundary = page.entries.find((entry) => entry.item.type === "assistant_message")!;
+    const result = client.forkSession(source, {
+      boundaryMessageId: boundary.providerMessageId!,
+      targetConfig: config,
+    });
+    await expect(result).rejects.toThrow("Fork history unavailable");
+    const forkId = [...hub.conversations.keys()].find((id) => id !== source.id)!;
+    await expect(result).rejects.toThrow(`created native conversation ${forkId}`);
+    await expect(result).rejects.toThrow("Import that native conversation to recover it");
+    expect(hub.conversations.get(forkId)!.steps.slice(0, -1)).toEqual(
+      hub.conversations.get(source.id)!.steps,
+    );
+    await expect(source.run("Continue after failed fork")).resolves.toMatchObject({
+      finalText: "Reply on " + source.id,
+    });
+  });
+
   it("shares one Hub across concurrent sessions, forks, rewinds, and catalog reads until the last lease closes", async () => {
     const started: Array<Awaited<ReturnType<typeof multiConversationHub>>> = [];
     const openHub = vi.fn(async () => {
-      const hub = await multiConversationHub();
+      const hub = await multiConversationHub({ dropForkResponse: true });
       started.push(hub);
       return hub;
     });
@@ -1114,6 +1211,57 @@ describe("shared native Antigravity Hub", () => {
     await third.close();
     expect(started[1]!.close).toHaveBeenCalledTimes(1);
     await client.shutdown();
+  });
+
+  it("recovers a nested fork whose native reference names the inherited step's original trajectory", async () => {
+    const hub = await multiConversationHub({ dropForkResponse: true });
+    const { cascadeId } = await hub.rpc.call({
+      method: "StartCascade",
+      body: {},
+      schema: z.object({ cascadeId: z.string() }),
+    });
+    const step = user("copied input");
+    step.metadata = {
+      ...step.metadata,
+      sourceTrajectoryStepInfo: {
+        cascadeId: randomUUID(),
+        trajectoryId: randomUUID(),
+        stepIndex: 0,
+      },
+    };
+    hub.conversations.get(cascadeId)!.steps.push(step);
+    const targetId = randomUUID();
+    expect(
+      await startBranch(hub.rpc, {
+        cwd: "/workspace",
+        spec: {},
+        targetId,
+        parent: { conversationId: cascadeId, stepIndex: 0 },
+      }),
+    ).toBe(targetId);
+  });
+
+  it("keeps a partial native copy unresolved after a lost acknowledgment", async () => {
+    const hub = await multiConversationHub();
+    const { cascadeId } = await hub.rpc.call({
+      method: "StartCascade",
+      body: {},
+      schema: z.object({ cascadeId: z.string() }),
+    });
+    hub.conversations.get(cascadeId)!.steps.push(user("first"));
+    const input = {
+      cwd: "/workspace",
+      spec: {},
+      targetId: randomUUID(),
+      parent: { conversationId: cascadeId, stepIndex: 0 },
+    };
+    const id = await startBranch(hub.rpc, input);
+    hub.conversations.get(id)!.steps.pop();
+    await expect(startBranch(hub.rpc, input)).rejects.toMatchObject({
+      code: "native_branch_outcome_unknown",
+      message: expect.stringContaining(id),
+    });
+    expect(hub.conversations.size).toBe(2);
   });
 
   it("restarts the shared Hub after an unexpected exit and rejects per-session launch wrappers", async () => {

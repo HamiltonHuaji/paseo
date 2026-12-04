@@ -60,6 +60,7 @@ const agent: AgentSnapshotPayload = {
     supportsRewindConversation: false,
     supportsRewindFiles: false,
     supportsRewindBoth: false,
+    supportsNativeConversationFork: false,
   },
   currentModeId: null,
   availableModes: [],
@@ -321,4 +322,31 @@ test("observer failures are logged without failing creation", async () => {
       err: expect.objectContaining({ message: "delivery failed" }),
     }),
   );
+});
+
+test("an unregistered native fork reuses its durable target after the daemon restarts", async () => {
+  const f = await fixture();
+  const targets: Array<string | undefined> = [];
+  const input: CreationInput = {
+    ...f.input,
+    reserveNativeForkId: true,
+    canResumeNativeFork: true,
+    createAgent: async (_id, _workspace, onReady, nativeTarget) => {
+      targets.push(nativeTarget);
+      if (targets.length === 1)
+        throw Object.assign(new Error("Lost native reply"), {
+          code: "native_branch_outcome_unknown",
+        });
+      await onReady(agent);
+      return { agent, initialPromptStarted: true };
+    },
+  };
+  expect(await f.service.create(input)).toMatchObject({ phase: "failed", outcomeUnknown: true });
+  const restored = new CreationService(f.directory, silentLogger);
+  // Subscription after restart must not consume the outstanding copy or rerun it.
+  await restored.subscribe(input.kind, input.key, () => {});
+  expect(await restored.create(input)).toMatchObject({ phase: "completed", agent });
+  expect(targets[0]).toEqual(expect.any(String));
+  expect(targets).toEqual([targets[0], targets[0]]);
+  expect(f.calls).toEqual(["workspace"]);
 });

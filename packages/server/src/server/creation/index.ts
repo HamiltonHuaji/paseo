@@ -22,6 +22,8 @@ interface CreationRequest {
   request: { [key: string]: unknown };
   workspaceId?: string;
   agentId?: string;
+  reserveNativeForkId?: boolean;
+  canResumeNativeFork?: boolean;
   hasAgent: boolean;
   hasPrompt: boolean;
   exists: (kind: "workspace" | "agent", id: string) => Promise<boolean>;
@@ -32,6 +34,7 @@ interface CreationRequest {
     agentId: string,
     workspace: WorkspaceDescriptorPayload | undefined,
     onReady: (agent: AgentSnapshotPayload) => Promise<void>,
+    nativeForkTargetId?: string,
   ) => Promise<CreatedAgent>;
 }
 export type CreationInput = CreationRequest &
@@ -40,6 +43,7 @@ export type CreationInput = CreationRequest &
     | { kind: "agent"; readAgent: (id: string) => Promise<AgentSnapshotPayload | null> }
   );
 const RecordSchema = z.object({
+  nativeForkTargetId: z.string().uuid().optional(),
   fingerprint: z.string(),
   snapshot: CreationSnapshotSchema,
   inFlight: z.enum(["workspace", "agent", "prompt"]).nullable(),
@@ -72,21 +76,12 @@ export class CreationService {
         throw new Error(`${input.kind}_request_key_conflict`);
       const running = this.active.get(identity);
       if (running && record) return { completion: running, snapshot: record.snapshot };
-      if (record?.snapshot.phase === "completed") await this.validateCompleted(record.snapshot);
-      if (record?.snapshot.phase === "completed" || record?.snapshot.outcomeUnknown) {
-        return { completion: Promise.resolve(record.snapshot), snapshot: record.snapshot };
-      }
-      if (record?.inFlight) {
-        await this.publish(identity, record, {
-          phase: "failed",
-          error: `${input.kind}_request_outcome_unknown`,
-          failedStage: record.inFlight,
-          outcomeUnknown: true,
-        });
+      if (record && (await this.reuseSnapshot(identity, record, input))) {
         return { completion: Promise.resolve(record.snapshot), snapshot: record.snapshot };
       }
       if (!record) {
         record = initialRecord(input, fingerprint);
+        if (input.reserveNativeForkId) record.nativeForkTargetId = randomUUID();
         // Persist identity before claiming resources. A failed admission can only retry these IDs.
         await this.write(identity, record);
       }
@@ -122,6 +117,38 @@ export class CreationService {
     }
   }
 
+  private async reuseSnapshot(
+    identity: string,
+    record: Record,
+    input: CreationInput,
+  ): Promise<boolean> {
+    const { snapshot } = record;
+    if (snapshot.phase === "completed") {
+      await this.validateCompleted(snapshot);
+      return true;
+    }
+    // A reserved native target makes this one stage replayable. A registered agent
+    // or an attempted prompt must retain its original outcome.
+    if (
+      record.nativeForkTargetId &&
+      input.canResumeNativeFork &&
+      record.inFlight === "agent" &&
+      !snapshot.agent &&
+      snapshot.agentId &&
+      !(await input.exists("agent", snapshot.agentId))
+    )
+      return false;
+    if (snapshot.outcomeUnknown) return true;
+    if (!record.inFlight) return false;
+    await this.publish(identity, record, {
+      phase: "failed",
+      error: `${input.kind}_request_outcome_unknown`,
+      failedStage: record.inFlight,
+      outcomeUnknown: true,
+    });
+    return true;
+  }
+
   async subscribe(
     kind: CreationSnapshot["kind"],
     key: string,
@@ -132,7 +159,7 @@ export class CreationService {
     try {
       await this.admission;
       const record = await this.read(identity);
-      if (record?.inFlight && !this.active.has(identity)) {
+      if (record?.inFlight && !record.snapshot.outcomeUnknown && !this.active.has(identity)) {
         await this.publish(identity, record, {
           phase: "failed",
           failedStage: record.inFlight,
@@ -182,6 +209,7 @@ export class CreationService {
               workspaceId: readyAgent.workspaceId ?? record.snapshot.workspaceId,
             });
           },
+          record.nativeForkTargetId,
         );
         record.inFlight = null;
         if (initialPromptStarted)
@@ -194,12 +222,10 @@ export class CreationService {
       const stage = record.inFlight ?? "agent";
       const resourceId =
         stage === "workspace" ? record.snapshot.workspaceId : record.snapshot.agentId;
-      const code =
-        error instanceof Error && "code" in error && typeof error.code === "string"
-          ? error.code
-          : undefined;
+      const code = creationErrorCode(error);
       const rejectedBeforeProvision = code === "directory_not_found" || code === "source_required";
       const unknown =
+        code === "native_branch_outcome_unknown" ||
         stage === "prompt" ||
         (stage === "workspace" && !rejectedBeforeProvision) ||
         (resourceId !== null && (await input.exists(stage, resourceId)));
@@ -337,6 +363,11 @@ export class CreationService {
     });
     return result;
   }
+}
+function creationErrorCode(error: unknown): string | undefined {
+  return error instanceof Error && "code" in error && typeof error.code === "string"
+    ? error.code
+    : undefined;
 }
 function initialRecord(input: CreationInput, fingerprint: string): Record {
   return {

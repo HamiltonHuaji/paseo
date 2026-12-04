@@ -60,6 +60,7 @@ export type EnsureWorkspaceForCreate = (
 ) => Promise<string>;
 
 export interface CreateAgentFromSessionInput {
+  nativeForkTargetId?: string;
   kind: "session";
   onAgentReady?: (agent: ManagedAgent) => Promise<void>;
   agentId?: string;
@@ -278,6 +279,7 @@ async function resolveSessionCreateAgent(
     config: sessionConfig,
     createOptions: {
       ...contextForkOptions(input.attachments),
+      nativeForkTargetId: input.nativeForkTargetId,
       labels: input.labels,
       metadata: input.metadata,
       initialPrompt: trimmedPrompt,

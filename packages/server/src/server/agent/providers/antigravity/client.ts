@@ -34,9 +34,9 @@ import {
 } from "./auth.js";
 import { CAPABILITIES, MODES, sessionSpec } from "./configuration.js";
 import { AntigravityHistoryReader, completedBoundary } from "./history.js";
+import { startBranch, NativeBranchOutcomeUnknown } from "./branch.js";
 import { AntigravityHub } from "./hub.js";
 import {
-  ForkResponse,
   ModelResponse,
   defaultModelId,
   type NativeModel,
@@ -306,31 +306,25 @@ export class AntigravityClient implements AgentClient {
       throw new Error("Antigravity shared Hub does not support per-session launch wrappers");
     const index = await completedBoundary(source.rpc, source.id, input.boundaryMessageId);
     const spec = await source.forkSpec(input.boundaryMessageId, input.targetConfig, launch);
-    const result = await source.rpc.call({
-      method: "ForkConversation",
-      schema: ForkResponse,
-      body: {
-        sourceCascadeId: source.id,
-        forkAtStepIndex: index,
-        targetForkWorkspace: "FORK_TARGET_CURRENT_WORKSPACE",
-        referenceType: "CORTEX_TRAJECTORY_REFERENCE_TYPE_FORK",
-        agentScriptOverride: { config: spec },
-        sourceWorkspaceUris: [pathToFileURL(input.targetConfig.cwd).href],
-      },
+    const targetId = await startBranch(source.rpc, {
+      targetId: input.nativeTargetId,
+      parent: { conversationId: source.id, stepIndex: index },
+      cwd: input.targetConfig.cwd,
+      spec,
     });
-    if (result.forkedAtStepIndex !== index)
-      throw new Error("Antigravity fork returned a different history boundary");
-    const hub = await this.acquireHub(launch);
+    let hub: HubRuntime | undefined;
     try {
+      hub = await this.acquireHub(launch);
       const sourceHandle = source.describePersistence();
       const metadata = { ...sourceHandle.metadata };
       delete metadata.agyPreviousBranch;
       delete metadata.agyRewindBoundary;
+      delete metadata.rewindPending;
       return await this.session(
         {
           ...sourceHandle,
-          sessionId: result.newCascadeId,
-          nativeHandle: result.newCascadeId,
+          sessionId: targetId,
+          nativeHandle: targetId,
           metadata: {
             ...metadata,
             agyForkParent: source.id,
@@ -343,8 +337,11 @@ export class AntigravityClient implements AgentClient {
         hub,
       );
     } catch (error) {
-      await hub.close();
-      throw error;
+      await hub?.close();
+      throw new NativeBranchOutcomeUnknown(
+        `Antigravity fork created native conversation ${targetId}, but opening it failed: ${error instanceof Error ? error.message : String(error)}. Import that native conversation to recover it.`,
+        { cause: error },
+      );
     }
   }
   async openHistoryReader(
