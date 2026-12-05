@@ -12,6 +12,14 @@ initializing → idle → running → idle (or error → closed)
 
 Each live agent in `AgentManager` carries a `lastStatus` of `initializing`, `idle`, `running`, or `error`. `closed` is the persisted, resumable state for an agent record that has no live provider runtime. State transitions persist to disk and stream to subscribed clients via WebSocket.
 
+## Session titles
+
+An explicit title takes priority. For a new unnamed Codex session, Paseo shows a prompt preview until the first turn that completes with an assistant reply. It then runs Codex’s title prompt in a separate ephemeral thread and saves the name to both Codex and Paseo. A failed naming request leaves the preview in place.
+
+Antigravity publishes titles through its local Hub. Paseo follows those updates as soon as the session opens, including names already present on import. Renaming a session in Paseo takes ownership of its title across restarts.
+
+Each daemon backfills its own stored sessions in the background, including archived sessions. A stored Codex thread with a reply can receive a title without another turn. Antigravity titles come from the Hub’s existing summary. The daemon preserves explicit creation titles and later renames. For older records without title ownership, it replaces a nonempty title only when the creation receipt is consistent with it and it matches the first prompt’s historical preview. Older versions left no evidence when someone manually saved that exact preview again.
+
 ## Daemon restart recovery
 
 Restart recovery is off by default. Enable `agents.resumeOnStartup` in host config or

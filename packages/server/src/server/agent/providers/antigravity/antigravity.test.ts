@@ -132,6 +132,13 @@ async function fixture(initial: NativeStep[] = []) {
       const body = Request.parse(JSON.parse(buffer.subarray(streaming ? 5 : 0).toString()));
       const method = req.url!.split("/").at(-1)!;
       calls.push({ method, body });
+      if (method === "JetboxSubscribeToSummaries") {
+        res.writeHead(200, { "Content-Type": "application/connect+json" });
+        frame(res, {
+          updates: { [id]: { summary: "Hub summary", annotations: { title: "Native title" } } },
+        });
+        return;
+      }
       if (method === "StreamAgentStateUpdates") {
         expect(body.disableRehydration).toBe(true);
         if (pageFailure) {
@@ -1117,6 +1124,28 @@ async function multiConversationHub(
 }
 
 describe("shared native Antigravity Hub", () => {
+  it("recovers an existing Hub title from the initial subscription snapshot before any reply", async () => {
+    const hub = await fixture([user("First message")]);
+    const client = new AntigravityClient({
+      logger: pino({ enabled: false }),
+      openHub: async () => ({ rpc: hub.rpc, close: async () => undefined }),
+    });
+    releases.push(() => client.shutdown());
+    const result = await client.recoverSessionTitle({
+      config: { cwd: "/workspace", provider: "antigravity" },
+      handle: { sessionId: hub.id, provider: "antigravity" },
+      context: {},
+      signal: AbortSignal.timeout(5000),
+      hasReply: false,
+      acceptsPrompt: (prompt) => prompt === "First message",
+    });
+    expect(result).toEqual({ title: "Native title", pending: true });
+    expect(hub.calls.map((call) => call.method)).toEqual([
+      "StreamAgentStateUpdates",
+      "JetboxSubscribeToSummaries",
+    ]);
+  });
+
   it("lists unsupported native commands without starting a Hub or creating a conversation", async () => {
     const openHub = vi.fn(async () => multiConversationHub());
     const client = new AntigravityClient({ logger: pino({ enabled: false }), openHub });

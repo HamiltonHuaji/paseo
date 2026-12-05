@@ -510,6 +510,9 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
         yield mapStreamEvent(provider, event);
       }
     },
+    generateSessionTitle: inner.generateSessionTitle?.bind(inner),
+    saveSessionTitle: inner.saveSessionTitle?.bind(inner),
+    watchSessionTitle: inner.watchSessionTitle?.bind(inner),
     getRuntimeInfo: async () => mapRuntimeInfo(provider, await inner.getRuntimeInfo()),
     getAvailableModes: () => inner.getAvailableModes(),
     getCurrentMode: () => inner.getCurrentMode(),
@@ -679,6 +682,18 @@ function wrapClientProvider(
             ...config,
             provider: inner.provider,
             providerOptions: withDefaults(config.providerOptions),
+          })
+      : undefined,
+    recoverSessionTitle: inner.recoverSessionTitle
+      ? (input) =>
+          inner.recoverSessionTitle!({
+            ...input,
+            handle: { ...input.handle, provider: inner.provider },
+            config: {
+              ...input.config,
+              provider: inner.provider,
+              providerOptions: withDefaults(input.config.providerOptions),
+            },
           })
       : undefined,
     readSessionLineage: inner.readSessionLineage?.bind(inner),

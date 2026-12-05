@@ -2201,6 +2201,8 @@ export async function createPaseoDaemon(
     await closeExperimentViewerListener();
   };
 
+  const titleRecovery = new AbortController();
+  let recoveringTitles: Promise<void> | undefined;
   const start = async () => {
     let mainStarted = false;
     try {
@@ -2450,6 +2452,9 @@ export async function createPaseoDaemon(
       // model loading doesn't block the server from accepting connections.
       speechService.start();
       scriptHealthMonitor.start();
+      recoveringTitles = agentManager
+        .recoverStoredSessionTitles(config.paseoHome, titleRecovery.signal)
+        .catch((err) => logger.warn({ err }, "Session title recovery failed"));
     } catch (error) {
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
@@ -2468,6 +2473,8 @@ export async function createPaseoDaemon(
   };
 
   const stop = async (options?: { keepTerminals?: boolean }) => {
+    titleRecovery.abort();
+    await recoveringTitles;
     const keepTerminals = options?.keepTerminals === true;
     let terminalShutdownError: unknown = null;
     localCredential = null;

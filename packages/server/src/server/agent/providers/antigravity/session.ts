@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { watchNativeTitle } from "./session-titles.js";
 import { startBranch } from "./branch.js";
 import { z } from "zod";
 import type {
@@ -126,6 +127,25 @@ export class AntigravitySession implements AgentSession {
     return this.handle.sessionId;
   }
 
+  private titleListener?: (title: string) => void;
+  private stopTitleFeed?: () => void;
+
+  watchSessionTitle(listener: (title: string) => void): () => void {
+    this.titleListener = listener;
+    this.bindTitleFeed();
+    return () => {
+      this.titleListener = undefined;
+      this.stopTitleFeed?.();
+      this.stopTitleFeed = undefined;
+    };
+  }
+
+  private bindTitleFeed(): void {
+    this.stopTitleFeed?.();
+    if (this.titleListener)
+      this.stopTitleFeed = watchNativeTitle(this.rpc, this.id, this.titleListener);
+  }
+
   async listCommands(): Promise<AgentSlashCommand[]> {
     return [];
   }
@@ -137,6 +157,7 @@ export class AntigravitySession implements AgentSession {
       throw new Error("This Antigravity conversation is open in another client");
     this.state = state;
     await this.loadConfiguration(state);
+    this.bindTitleFeed();
     if (!this.options.historyOnly) this.startObserver();
   }
 
@@ -1000,6 +1021,8 @@ export class AntigravitySession implements AgentSession {
     await Promise.allSettled(this.observerTasks);
     this.releaseWriter();
     this.closed = true;
+    this.stopTitleFeed?.();
+    this.stopTitleFeed = undefined;
     this.failTurn(new Error("Antigravity runtime closed"));
     this.options.onClosed?.();
   }

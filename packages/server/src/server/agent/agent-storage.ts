@@ -70,6 +70,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   sessionLineage: z.array(AgentSessionLineageSchema).optional(),
   providerSessionIds: z.array(z.string()).optional(),
   title: z.string().nullable().optional(),
+  autoTitlePending: z.boolean().optional(),
   labels: z.record(z.string(), z.string()).default({}),
   metadata: z.record(z.string(), z.custom<JsonValue>()).default({}),
   lastStatus: AgentStatusSchema.default("closed"),
@@ -123,6 +124,13 @@ export type SerializableAgentConfig = Pick<
   | "systemPrompt"
   | "mcpServers"
 >;
+
+function nextAutoTitleState(
+  options: { autoTitlePending?: boolean } | undefined,
+  record: StoredAgentRecord | null,
+) {
+  return options?.autoTitlePending ?? record?.autoTitlePending;
+}
 
 type RawStoredAgentRecord = z.infer<typeof RAW_STORED_AGENT_SCHEMA>;
 type RawStoredAgentConfig = NonNullable<RawStoredAgentRecord["config"]>;
@@ -322,6 +330,34 @@ export class AgentStorage {
     await this.queueRecordWrite(record);
   }
 
+  async applyRecoveredTitle(
+    before: StoredAgentRecord,
+    result: { title: string | null; pending: boolean },
+  ): Promise<StoredAgentRecord | null> {
+    let updated: StoredAgentRecord | null = null;
+    await this.queueRecordMutation(before.id, (current) => {
+      if (
+        !current ||
+        current.autoTitlePending !== before.autoTitlePending ||
+        current.title !== before.title ||
+        current.persistence?.sessionId !== before.persistence?.sessionId
+      )
+        return null;
+      if (
+        current.autoTitlePending === result.pending &&
+        (!result.title || result.title === current.title)
+      )
+        return null;
+      updated = {
+        ...current,
+        title: result.title ?? current.title,
+        autoTitlePending: result.pending,
+      };
+      return updated;
+    });
+    return updated;
+  }
+
   async touchExperiment(
     agentId: string,
     experiment: string,
@@ -347,7 +383,7 @@ export class AgentStorage {
 
   private queueRecordMutation(
     agentId: string,
-    mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord,
+    mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord | null,
   ): Promise<void> {
     const prev = this.pendingWrites.get(agentId) ?? Promise.resolve();
     const next = prev.then(async () => {
@@ -356,7 +392,7 @@ export class AgentStorage {
       }
 
       const record = mutate(this.cache.get(agentId) ?? null);
-      await this.writeRecord(record);
+      if (record) await this.writeRecord(record);
       return undefined;
     });
 
@@ -460,7 +496,7 @@ export class AgentStorage {
 
   async applySnapshot(
     agent: ManagedAgent,
-    options?: { title?: string | null; internal?: boolean },
+    options?: { title?: string | null; internal?: boolean; autoTitlePending?: boolean },
   ): Promise<void> {
     await this.load();
     const hasTitleOverride =
@@ -473,6 +509,8 @@ export class AgentStorage {
         createdAt: existing?.createdAt,
         internal: hasInternalOverride ? options?.internal : (agent.internal ?? existing?.internal),
       });
+
+      record.autoTitlePending = nextAutoTitleState(options, existing);
 
       // Preserve soft-delete/archive status across snapshot flushes. The
       // projection runs inside the per-agent write queue so it cannot commit a
@@ -498,7 +536,7 @@ export class AgentStorage {
     if (!record) {
       throw new Error(`Agent ${agentId} not found`);
     }
-    await this.upsert({ ...record, title });
+    await this.upsert({ ...record, title, autoTitlePending: false });
   }
 
   async flush(): Promise<void> {

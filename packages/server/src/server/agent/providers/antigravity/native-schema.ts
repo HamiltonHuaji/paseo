@@ -1,3 +1,4 @@
+import { NativeTitleFields } from "./session-titles.js";
 import { z } from "zod";
 
 // JSON protobuf fields with default values are omitted. Validate at the transport
@@ -224,8 +225,7 @@ export const SummariesResponse = z.object({
   trajectorySummaries: z
     .record(
       z.string(),
-      z.object({
-        summary: z.string().optional(),
+      NativeTitleFields.extend({
         trajectoryId: z.string(),
         createdTime: z.string().optional(),
         lastModifiedTime: z.string().optional(),

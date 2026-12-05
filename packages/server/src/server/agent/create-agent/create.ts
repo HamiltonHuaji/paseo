@@ -355,17 +355,22 @@ async function resolveMcpCreateAgent(
   });
 
   const trimmedPrompt = input.initialPrompt?.trim() ?? "";
+  const { explicitTitle, provisionalTitle } = resolveCreateAgentTitles({
+    configTitle: input.config?.title ?? input.title,
+    initialPrompt: trimmedPrompt,
+  });
   return {
     config: buildMcpSessionConfig({
+      title: provisionalTitle,
       input,
       resolvedProviderModel,
       provider,
       resolvedCwd: intent.cwd,
-      trimmedPrompt,
       resolvedMode: resolvedCreateConfig.modeId,
       resolvedProviderOptions: resolvedCreateConfig.providerOptions,
     }),
     createOptions: {
+      ...(provisionalTitle && !explicitTitle ? { promptDerivedConfigTitle: provisionalTitle } : {}),
       ...(Object.keys(intent.labels).length > 0 ? { labels: intent.labels } : {}),
       workspaceId: intent.workspaceId,
       owner: input.owner,
@@ -420,19 +425,16 @@ function mergeMcpProviderOptions(input: CreateAgentFromMcpInput): ProviderOption
 }
 
 function buildMcpSessionConfig(params: {
+  title: string | null;
   input: CreateAgentFromMcpInput;
   resolvedProviderModel: ResolvedProviderModel;
   provider: string;
   resolvedCwd: string;
-  trimmedPrompt: string;
   resolvedMode?: string;
   resolvedProviderOptions?: ProviderOptions;
 }): AgentSessionConfig {
   const passthroughConfig = params.input.config;
-  const { provisionalTitle } = resolveCreateAgentTitles({
-    configTitle: passthroughConfig?.title ?? params.input.title,
-    initialPrompt: params.trimmedPrompt,
-  });
+  const title = params.title;
   const providerOptions = params.resolvedProviderOptions ?? mergeMcpProviderOptions(params.input);
   const config: AgentSessionConfig = {
     ...passthroughConfig,
@@ -443,8 +445,8 @@ function buildMcpSessionConfig(params: {
     thinkingOptionId: params.input.thinking ?? passthroughConfig?.thinkingOptionId,
     internal: params.input.internal ?? passthroughConfig?.internal,
   };
-  if (provisionalTitle) {
-    config.title = provisionalTitle;
+  if (title) {
+    config.title = title;
   }
   if (providerOptions) {
     config.providerOptions = providerOptions;

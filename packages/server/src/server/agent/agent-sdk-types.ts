@@ -769,6 +769,10 @@ export interface AgentUsageSession {
 export interface AgentSession {
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
+  /** Background naming after the first successful reply. Native writes occur only after ownership is checked. */
+  watchSessionTitle?(listener: (title: string) => void): () => void;
+  generateSessionTitle?(prompt: string): Promise<string | null>;
+  saveSessionTitle?(title: string): Promise<string>;
   usageSession?(): AgentUsageSession | null;
   readonly provider: AgentProvider;
   readonly id: string | null;
@@ -933,7 +937,19 @@ export type AgentClientAvailability =
   | { status: "unavailable" }
   | { status: "error"; message: string };
 
+export interface StoredTitleRequest {
+  handle: AgentPersistenceHandle;
+  config: AgentSessionConfig;
+  context: AgentLaunchContext;
+  signal: AbortSignal;
+  hasReply: boolean;
+  acceptsPrompt: (firstPrompt: string) => boolean;
+}
+
 export interface AgentClient {
+  recoverSessionTitle?(
+    request: StoredTitleRequest,
+  ): Promise<{ title: string | null; pending: boolean } | null>;
   resolveUsageLaunch?(): Promise<
     import("@getpaseo/plugin/server/provider").ProviderLaunch | undefined
   >;

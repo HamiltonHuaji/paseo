@@ -12,8 +12,8 @@ export interface ProviderSessionLineage {
 }
 
 // Creation receipts retain the initial handle even after rewind replaces the live handle.
-export async function readInitialSessionIds(paseoHome: string): Promise<Map<string, string>> {
-  const result = new Map<string, string>();
+export async function readCreationSnapshots(paseoHome: string) {
+  const result = new Map<string, { sessionId: string; title?: string; configuredTitle?: string }>();
   const directory = path.join(paseoHome, "creations");
   const files = await readdir(directory).catch(() => []);
   for (const file of files) {
@@ -23,7 +23,11 @@ export async function readInitialSessionIds(paseoHome: string): Promise<Map<stri
       const agent = receipt?.snapshot?.agent;
       const sessionId = agent?.persistence?.sessionId;
       if (typeof agent?.id === "string" && typeof sessionId === "string") {
-        result.set(agent.id, sessionId);
+        result.set(agent.id, {
+          sessionId,
+          title: agent.title,
+          configuredTitle: agent.persistence.metadata?.title,
+        });
       }
     } catch {
       // A missing or incomplete receipt does not invalidate the agent registry.

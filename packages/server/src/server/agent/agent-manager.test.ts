@@ -53,6 +53,7 @@ import type {
   ImportProviderSessionContext,
   ResolveAgentDefaultModeInput,
   AgentHistoryReader,
+  StoredTitleRequest,
 } from "./agent-sdk-types.js";
 
 import { ForegroundPromptStart } from "./agent-run-state.js";
@@ -5877,6 +5878,152 @@ test("force provider hydration removes children absent from current history", as
       subagentId: "removed-by-rewind",
     },
   });
+});
+
+test.each([false, true])(
+  "first successful reply generates a title once and respects manual rename (%s)",
+  async (rename) => {
+    const cwd = mkdtempSync(join(tmpdir(), "paseo-first-reply-title-"));
+    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const storage = new AgentStorage(join(cwd, "agents"), logger);
+    const config = { provider: "codex", cwd };
+    const result = deferred<string>();
+    const generateSessionTitle = vi.fn(() => result.promise);
+    const saveSessionTitle = vi.fn(async (title: string) => title);
+    const session = Object.assign(new TestAgentSession(config), {
+      generateSessionTitle,
+      saveSessionTitle,
+    });
+    const client = new TestAgentClient();
+    vi.spyOn(client, "createSession").mockResolvedValue(session);
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    const agent = await manager.createAgent(config, undefined, {
+      workspaceId: undefined,
+      initialTitle: "Preview",
+    });
+    const emit = (event: AgentStreamEvent) => session.pushEvent(event);
+    const turn = { provider: "codex", turnId: "first" };
+    emit({ type: "turn_started", ...turn });
+    emit({
+      type: "timeline",
+      ...turn,
+      item: { type: "user_message", text: "Preview\nExplain rainbows" },
+    });
+    emit({
+      type: "timeline",
+      ...turn,
+      item: { type: "assistant_message", text: "Light refracts." },
+    });
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.lastAssistantMessageAt).toBeTruthy());
+    expect(generateSessionTitle).not.toHaveBeenCalled();
+    emit({ type: "turn_completed", ...turn });
+    await vi.waitFor(() =>
+      expect(generateSessionTitle).toHaveBeenCalledWith("Preview\nExplain rainbows"),
+    );
+    if (rename) await manager.updateAgentMetadata(agent.id, { title: "Preview" });
+    result.resolve("Explain rainbows");
+    await vi.waitFor(async () =>
+      expect((await storage.get(agent.id))?.autoTitlePending).toBe(false),
+    );
+    await manager.closeAgent(agent.id);
+    expect((await storage.get(agent.id))?.title).toBe(rename ? "Preview" : "Explain rainbows");
+    expect(saveSessionTitle).toHaveBeenCalledTimes(rename ? 0 : 1);
+    expect(generateSessionTitle).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("each daemon backfills its closed and archived sessions and preserves explicit and concurrent renames", async () => {
+  const homes = [
+    mkdtempSync(join(tmpdir(), "paseo-title-host-")),
+    mkdtempSync(join(tmpdir(), "paseo-title-host-")),
+  ];
+  onTestFinished(() => homes.forEach((home) => rmSync(home, { recursive: true, force: true })));
+  for (const home of homes) {
+    mkdirSync(join(home, "creations"));
+    const registry = new AgentStorage(join(home, "agents"), logger);
+    const when = "2026-01-01T00:00:00.000Z";
+    const prompt = "Identify the cause of the failure";
+    for (const [id, title, initial] of [
+      ["preview", prompt, prompt],
+      ["archived", null, null],
+      ["manual", "My investigation", prompt],
+      ["explicit", prompt, prompt],
+      ["racing", prompt, prompt],
+    ] as const) {
+      const persistence = {
+        provider: "codex",
+        sessionId: id,
+        metadata: id === "explicit" ? { title: prompt } : {},
+      };
+      await registry.upsert(
+        parseStoredAgentRecord({
+          id,
+          provider: "codex",
+          cwd: home,
+          title,
+          createdAt: when,
+          updatedAt: when,
+          persistence,
+          lastAssistantMessageAt: when,
+          archivedAt: id === "archived" ? when : null,
+        }),
+      );
+      writeFileSync(
+        join(home, "creations", id + ".json"),
+        JSON.stringify({ snapshot: { agent: { id, title: initial, persistence } } }),
+      );
+    }
+    const recovered = vi.fn(async (input: StoredTitleRequest) => {
+      expect(input.hasReply).toBe(true);
+      expect(input.acceptsPrompt(prompt)).toBe(true);
+      if (input.handle.sessionId === "racing") await manager.setTitle("racing", prompt);
+      return { title: "Diagnose failure", pending: false };
+    });
+    const client = Object.assign(new TestAgentClient(), { recoverSessionTitle: recovered });
+    const manager = new AgentManager({ registry, clients: { codex: client }, logger });
+    await manager.recoverStoredSessionTitles(home, new AbortController().signal);
+    await manager.recoverStoredSessionTitles(home, new AbortController().signal);
+    expect(recovered.mock.calls.map(([input]) => input.handle.sessionId).sort()).toEqual([
+      "archived",
+      "preview",
+      "racing",
+    ]);
+    expect((await registry.get("preview"))?.title).toBe("Diagnose failure");
+    expect(await registry.get("archived")).toMatchObject({
+      title: "Diagnose failure",
+      archivedAt: when,
+      updatedAt: when,
+    });
+    expect((await registry.get("manual"))?.title).toBe("My investigation");
+    expect((await registry.get("racing"))?.title).toBe(prompt);
+    expect((await registry.get("explicit"))?.title).toBe(prompt);
+  }
+});
+
+test("native titles sync before any reply until a user names the session", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "paseo-native-session-title-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const config = { provider: "antigravity", cwd };
+  let notify!: (title: string) => void;
+  const stop = vi.fn();
+  const session = Object.assign(new TestAgentSession(config), {
+    watchSessionTitle(callback: typeof notify) {
+      notify = callback;
+      return stop;
+    },
+  });
+  const client = new TestAgentClient("antigravity");
+  vi.spyOn(client, "createSession").mockResolvedValue(session);
+  const manager = new AgentManager({ clients: { antigravity: client }, registry: storage, logger });
+  const agent = await manager.createAgent(config, undefined, { workspaceId: undefined });
+  notify("Hub title");
+  await vi.waitFor(async () => expect((await storage.get(agent.id))?.title).toBe("Hub title"));
+  await manager.setTitle(agent.id, "User title");
+  notify("Late Hub update");
+  await manager.closeAgent(agent.id);
+  expect((await storage.get(agent.id))?.title).toBe("User title");
+  expect(stop).toHaveBeenCalledTimes(1);
 });
 
 test("reloadAgentSession preserves current title when config title is unset", async () => {

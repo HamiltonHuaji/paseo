@@ -11,6 +11,7 @@ import {
   type AgentCapabilityFlags,
   type AgentClient,
   type AgentHistoryReader,
+  type StoredTitleRequest,
   type AgentCreateSessionOptions,
   type AgentOptionControl,
   type AgentConversationForkInput,
@@ -119,6 +120,7 @@ import {
   type CodexThreadRollbackResponse,
   type CodexAppServerTraceContext,
 } from "./codex/app-server-transport.js";
+import { generateCodexThreadTitle } from "./codex/thread-title.js";
 import { codexAppServerStartup } from "./codex/app-server-startup.js";
 import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex/rewind.js";
 import {
@@ -4169,6 +4171,20 @@ interface CodexCustomProviderConfig {
   model_providers: Record<string, Record<string, unknown>>;
 }
 
+function resolveStoredModelProvider(
+  custom: CodexCustomProviderConfig,
+  legacyId: string | undefined,
+  stored: unknown,
+): string {
+  if (
+    typeof stored === "string" &&
+    (Object.hasOwn(custom.model_providers, stored) ||
+      (stored === legacyId && !CODEX_BUILTIN_MODEL_PROVIDER_IDS.has(stored)))
+  )
+    return stored;
+  return custom.model_provider;
+}
+
 function buildCodexCustomProviderConfig(
   runtimeSettings: ProviderRuntimeSettings | undefined,
   customProvider: CodexAppServerAgentDeps["customProvider"],
@@ -4937,7 +4953,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     );
   }
 
-  private async readArchivedHistory(): Promise<CodexThreadHistory> {
+  private async openAuxiliaryClient(signal: AbortSignal) {
     const { client } = await codexAppServerStartup.start({
       stateDirKey: codexStartupStateDirKey(this.harnessEnvironment),
       spawn: this.spawnAppServer,
@@ -4945,8 +4961,60 @@ export class CodexAppServerAgentSession implements AgentSession {
         new CodexAppServerClient(child, this.logger, () => this.traceContext()),
       initializeParams: buildCodexAppServerInitializeParams(),
       logger: this.logger,
-      signal: this.startupAbort.signal,
+      signal,
     });
+    return client;
+  }
+
+  private async readTitleThread() {
+    if (!this.client || !this.currentThreadId) throw this.createClosedError();
+    const response = await this.client.request("thread/read", {
+      threadId: this.currentThreadId,
+      includeTurns: false,
+    });
+    return z
+      .object({ thread: z.object({ name: z.string().nullish(), modelProvider: z.string() }) })
+      .parse(response).thread;
+  }
+
+  async generateSessionTitle(prompt: string): Promise<string | null> {
+    const thread = await this.readTitleThread();
+    if (thread.name?.trim()) return thread.name.trim();
+    if (!this.config.model) return null;
+    const signal = AbortSignal.any([this.startupAbort.signal, AbortSignal.timeout(30_000)]);
+    const client = await this.openAuxiliaryClient(signal);
+    // This connection carries only the ephemeral request. Closing it also stops a timed-out turn.
+    const close = () => {
+      void client.dispose().catch(() => undefined);
+    };
+    signal.addEventListener("abort", close, { once: true });
+    try {
+      signal.throwIfAborted();
+      return await generateCodexThreadTitle(client, {
+        cwd: this.config.cwd,
+        model: this.config.model,
+        provider: thread.modelProvider,
+        providerDefinitions: this.buildCodexInnerConfig()?.model_providers,
+        prompt,
+        signal,
+        listModels: () => readCodexModels(client),
+      });
+    } finally {
+      signal.removeEventListener("abort", close);
+      await client.dispose();
+    }
+  }
+
+  async saveSessionTitle(title: string): Promise<string> {
+    const thread = await this.readTitleThread();
+    if (thread.name?.trim()) return thread.name.trim();
+    if (!this.client || !this.currentThreadId) throw this.createClosedError();
+    await this.client.request("thread/name/set", { threadId: this.currentThreadId, name: title });
+    return title;
+  }
+
+  private async readArchivedHistory(): Promise<CodexThreadHistory> {
+    const client = await this.openAuxiliaryClient(this.startupAbort.signal);
     try {
       return await this.readThreadHistory(client);
     } finally {
@@ -5084,11 +5152,11 @@ export class CodexAppServerAgentSession implements AgentSession {
       }),
     );
     const stored = toObjectRecord(response?.thread)?.modelProvider;
-    const allowed =
-      typeof stored === "string" &&
-      (Object.hasOwn(custom.model_providers, stored) ||
-        (stored === this.deps.customProvider?.id && !CODEX_BUILTIN_MODEL_PROVIDER_IDS.has(stored)));
-    this.resumedModelProvider = allowed ? stored : custom.model_provider;
+    this.resumedModelProvider = resolveStoredModelProvider(
+      custom,
+      this.deps.customProvider?.id,
+      stored,
+    );
     return this.resumedModelProvider;
   }
 
@@ -9240,6 +9308,98 @@ export class CodexAppServerAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext,
     signal?: AbortSignal,
   ): Promise<AgentHistoryReader> {
+    const client = await this.openStoredThreadClient(handle, config, launchContext, signal);
+    return createCodexHistoryReader(client, handle, config.cwd);
+  }
+
+  async recoverSessionTitle(input: StoredTitleRequest) {
+    const { handle, config, signal } = input;
+    const client = await this.openStoredThreadClient(handle, config, input.context, signal);
+    const close = () => {
+      void client.dispose().catch(() => undefined);
+    };
+    signal.addEventListener("abort", close, { once: true });
+    try {
+      signal.throwIfAborted();
+      const { thread } = z
+        .object({
+          thread: z.object({
+            name: z.string().nullish(),
+            preview: z.string(),
+            model: z.string().nullish(),
+            modelProvider: z.string(),
+          }),
+        })
+        .parse(
+          await client.request("thread/read", { threadId: handle.sessionId, includeTurns: false }),
+        );
+      if (!input.acceptsPrompt(thread.preview)) return null;
+      if (thread.name?.trim()) return { title: thread.name.trim(), pending: false };
+      if (!input.hasReply) {
+        const page = z
+          .object({
+            data: z.array(
+              z.object({
+                status: z.string(),
+                items: z.array(
+                  z.object({
+                    type: z.string(),
+                    text: z.string().optional(),
+                  }),
+                ),
+              }),
+            ),
+          })
+          .parse(
+            await client.request("thread/turns/list", {
+              threadId: handle.sessionId,
+              sortDirection: "asc",
+              itemsView: "full",
+              limit: 1,
+            }),
+          );
+        if (
+          !page.data.some(
+            (turn) =>
+              turn.status === "completed" &&
+              turn.items.some((item) => item.type === "agentMessage" && item.text?.trim()),
+          )
+        )
+          return { title: null, pending: true };
+      }
+      const model = thread.model ?? config.model;
+      if (!model || !thread.preview.trim()) return null;
+      const custom = this.customProviderConfig();
+      const provider = custom
+        ? resolveStoredModelProvider(custom, this.deps.customProvider?.id, thread.modelProvider)
+        : thread.modelProvider;
+      const title = await generateCodexThreadTitle(client, {
+        cwd: config.cwd,
+        model,
+        provider,
+        prompt: thread.preview,
+        signal,
+        providerDefinitions: custom
+          ? {
+              ...custom.model_providers,
+              [provider]: custom.model_providers[custom.model_provider],
+            }
+          : config.providerOptions?.model_providers,
+        listModels: () => readCodexModels(client),
+      });
+      return title ? { title, pending: false } : null;
+    } finally {
+      signal.removeEventListener("abort", close);
+      await client.dispose();
+    }
+  }
+
+  private async openStoredThreadClient(
+    handle: AgentPersistenceHandle,
+    config: AgentSessionConfig,
+    launchContext?: AgentLaunchContext,
+    signal?: AbortSignal,
+  ) {
     signal?.throwIfAborted();
     const environment = await resolveCodexStorageEnvironment(
       buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env),
@@ -9271,7 +9431,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     } finally {
       signal?.removeEventListener("abort", abortInitialization);
     }
-    return createCodexHistoryReader(client, handle, config.cwd);
+    return client;
   }
 
   async forkSession(

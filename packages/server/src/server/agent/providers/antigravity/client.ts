@@ -1,3 +1,4 @@
+import { nativeSessionTitle, readNativeTitle } from "./session-titles.js";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
@@ -6,6 +7,7 @@ import { z } from "zod";
 import type { Logger } from "pino";
 import type {
   AgentClient,
+  StoredTitleRequest,
   AgentConversationForkInput,
   AgentLaunchContext,
   AgentPersistenceHandle,
@@ -33,7 +35,13 @@ import {
   resolveAntigravityHomeDir,
 } from "./auth.js";
 import { CAPABILITIES, MODES, sessionSpec } from "./configuration.js";
-import { AntigravityHistoryReader, completedBoundary } from "./history.js";
+import {
+  AntigravityHistoryReader,
+  completedBoundary,
+  readState,
+  indexedSteps,
+  stepItems,
+} from "./history.js";
 import { startBranch, NativeBranchOutcomeUnknown } from "./branch.js";
 import { AntigravityHub } from "./hub.js";
 import {
@@ -344,6 +352,28 @@ export class AntigravityClient implements AgentClient {
       );
     }
   }
+  async recoverSessionTitle(input: StoredTitleRequest) {
+    const id = nativeHandle(input.handle).sessionId;
+    const hub = await this.acquireHub(input.context, input.signal);
+    try {
+      if (!input.acceptsPrompt("")) {
+        const state = await readState(
+          hub.rpc,
+          id,
+          { startIndex: 0, endIndexExclusive: 8 },
+          input.signal,
+        );
+        const first = indexedSteps(state)
+          .flatMap(({ index, step }) => stepItems(state, index, step))
+          .find((item) => item.type === "user_message");
+        if (!first || !input.acceptsPrompt(first.text)) return null;
+      }
+      return { title: await readNativeTitle(hub.rpc, id, input.signal), pending: true };
+    } finally {
+      await hub.close();
+    }
+  }
+
   async openHistoryReader(
     handle: AgentPersistenceHandle,
     _config: AgentSessionConfig,
@@ -506,19 +536,17 @@ export class AntigravityClient implements AgentClient {
       if (!uri?.startsWith("file:")) return [];
       const cwd = fileURLToPath(uri);
       if (options.cwd && cwd !== options.cwd) return [];
+      const title = nativeSessionTitle(summary);
       if (
         options.query &&
-        ![id, summary.summary ?? "", cwd]
-          .join(" ")
-          .toLowerCase()
-          .includes(options.query.toLowerCase())
+        ![id, title ?? "", cwd].join(" ").toLowerCase().includes(options.query.toLowerCase())
       )
         return [];
       return [
         {
           providerHandleId: id,
           cwd,
-          title: summary.summary ?? null,
+          title,
           firstPromptPreview: null,
           lastPromptPreview: null,
           lastActivityAt: new Date(summary.lastModifiedTime ?? summary.createdTime ?? 0),

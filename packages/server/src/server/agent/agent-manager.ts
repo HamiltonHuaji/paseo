@@ -15,7 +15,7 @@ import {
   TimelineProjection,
 } from "./timeline-projection.js";
 import {
-  readInitialSessionIds,
+  readCreationSnapshots,
   recoverSessionLineage,
   recordSessionOperation,
   candidateResolution,
@@ -437,6 +437,8 @@ function initialConversationMetadata(
 }
 
 export interface CreateAgentOptions {
+  /** MCP includes the prompt preview in the config exposed to launch hooks. */
+  promptDerivedConfigTitle?: string;
   nativeForkTargetId?: string;
   contextForkSourceAgentId?: string;
   contextForkBoundaryMessageId?: string;
@@ -581,6 +583,8 @@ interface ManagedAgentBase {
     Extract<AgentStreamEvent, { type: "permission_resolved" }>
   >;
   inFlightPermissionResponses: Set<string>;
+  autoTitlePending?: boolean;
+  stopTitleObserver?: () => void;
   pendingReplacement: boolean;
   persistence: AgentPersistenceHandle | null;
   historyPrimed: boolean;
@@ -923,6 +927,16 @@ function resolveImportedAgentTitle(
     initialPrompt,
   });
   return explicitTitle ?? provisionalTitle ?? null;
+}
+
+function canRecoverSessionTitle(
+  record: StoredAgentRecord,
+  creation?: { title?: string; configuredTitle?: string },
+): boolean {
+  if (record.internal || !record.persistence || record.autoTitlePending === false) return false;
+  if (record.autoTitlePending === true) return true;
+  if (record.persistence.metadata?.title || creation?.configuredTitle) return false;
+  return !record.title || (!!creation && (!creation.title || creation.title === record.title));
 }
 
 function getFirstUserMessageTextFromRows(rows: readonly AgentTimelineRow[]): string | null {
@@ -2077,6 +2091,7 @@ export class AgentManager {
         },
         labels: options.labels,
         initialTitle: options.initialTitle,
+        enableAutoTitle: !storedConfig.title?.trim(),
         workspaceId: options.workspaceId,
         owner: options.owner,
         persistence,
@@ -2168,6 +2183,8 @@ export class AgentManager {
     const copyMetadata = await this.textCopyMetadata(options, session.describePersistence());
     const agent = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
+      enableAutoTitle:
+        !storedConfig.title?.trim() || storedConfig.title === options.promptDerivedConfigTitle,
       ...copyMetadata,
       labels: options.labels,
       metadata: options.metadata,
@@ -2531,6 +2548,7 @@ export class AgentManager {
         workspaceId: input.workspaceId,
         timelineRows,
         timelineNextSeq: timelineRows.length + 1,
+        enableAutoTitle: !!imported.session.watchSessionTitle && !importedConfig.title?.trim(),
         sessionMetrics: imported.sessionMetrics,
         persistence: imported.persistence,
         ...lineage,
@@ -3024,11 +3042,83 @@ export class AgentManager {
     }
   }
 
+  async recoverStoredSessionTitles(paseoHome: string, signal: AbortSignal): Promise<void> {
+    if (!this.registry) return;
+    const snapshots = await readCreationSnapshots(paseoHome);
+    for (const record of await this.registry.listAll()) {
+      if (signal.aborted) return;
+      const client = this.clients.get(record.provider);
+      if (!client?.recoverSessionTitle || this.providerEnabled.get(record.provider) === false)
+        continue;
+      if (!canRecoverSessionTitle(record, snapshots.get(record.id))) continue;
+      if (record.autoTitlePending && this.agents.has(record.id)) continue;
+      try {
+        await this.recoverStoredTitle(record, client, signal);
+      } catch (err) {
+        if (!signal.aborted)
+          this.logger.debug({ err, agentId: record.id }, "Could not recover session title");
+      }
+    }
+  }
+
+  private async recoverStoredTitle(
+    record: StoredAgentRecord,
+    client: AgentClient,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const handle = toAgentPersistenceHandle(this.getRegisteredProviderIds(), record.persistence);
+    if (!handle || !client.recoverSessionTitle) return;
+    const config = {
+      ...handle.metadata,
+      ...buildConfigOverrides(record),
+      provider: handle.provider,
+      cwd: record.cwd,
+      model: record.config?.model ?? record.runtimeInfo?.model ?? handle.metadata?.model,
+    } as AgentSessionConfig;
+    const context = await this.buildLaunchContext(
+      record.id,
+      client,
+      record.cwd,
+      undefined,
+      record.launchEnv,
+      {
+        reason: "resume",
+        purpose: "history",
+        workspaceId: record.workspaceId,
+      },
+    );
+    const result = await client.recoverSessionTitle({
+      config,
+      context,
+      handle,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+      hasReply: !!record.lastAssistantMessageAt,
+      acceptsPrompt: (initialPrompt) =>
+        !!record.autoTitlePending ||
+        !record.title ||
+        resolveCreateAgentTitles({ initialPrompt }).provisionalTitle === record.title,
+    });
+    if (!result || signal.aborted) return;
+    await this.runLifecycleMutation(record.id, async () => {
+      const updated = await this.registry?.applyRecoveredTitle(record, result);
+      if (!updated) return;
+      const live = this.agents.get(record.id);
+      if (live) {
+        live.autoTitlePending = result.pending;
+        this.observeProviderTitle(live);
+        this.emitState(live, { persist: false });
+      } else {
+        this.dispatchStoredAgentState(updated);
+      }
+    });
+  }
+
   /** Bootstrap reconciliation runs before agents can start; it never resumes them. */
   async recoverStoredSessionLineage(paseoHome: string): Promise<void> {
     if (!this.registry) return;
     const records = await this.registry.listAll();
-    const initialIds = await readInitialSessionIds(paseoHome);
+    const snapshots = await readCreationSnapshots(paseoHome);
+    const initialIds = new Map(Array.from(snapshots, ([id, snapshot]) => [id, snapshot.sessionId]));
     for (const provider of new Set(records.map((record) => record.provider))) {
       const client = this.clients.get(provider);
       const matching = records.filter(
@@ -3509,13 +3599,27 @@ export class AgentManager {
     }
   }
 
-  async setTitle(agentId: string, title: string): Promise<void> {
+  async setTitle(agentId: string, title: string, provisional = false): Promise<void> {
+    if (provisional) {
+      await this.runLifecycleMutation(agentId, async () => {
+        const agent = this.agents.get(agentId);
+        const record = await this.registry?.get(agentId);
+        if (agent && record && !record.title && !record.lastUserMessageAt) {
+          await this.setLiveTitle(agent, title, true);
+        }
+      });
+      return;
+    }
     const normalizedTitle = title.trim();
     if (!normalizedTitle) return;
     await this.updateAgentMetadata(agentId, { title: normalizedTitle });
   }
 
-  private async setLiveTitle(agent: ActiveManagedAgent, title: string): Promise<void> {
+  private async setLiveTitle(
+    agent: ActiveManagedAgent,
+    title: string,
+    provisional = false,
+  ): Promise<void> {
     const normalizedTitle = title.trim();
     if (!normalizedTitle) {
       return;
@@ -3528,7 +3632,15 @@ export class AgentManager {
       return;
     }
     this.touchUpdatedAt(agent);
-    await this.persistSnapshot(agent, { title: normalizedTitle });
+    await this.persistSnapshot(agent, {
+      title: normalizedTitle,
+      autoTitlePending: provisional ? undefined : false,
+    });
+    if (!provisional) {
+      agent.autoTitlePending = false;
+      agent.stopTitleObserver?.();
+      delete agent.stopTitleObserver;
+    }
     this.emitState(agent, { persist: false });
   }
 
@@ -3583,7 +3695,7 @@ export class AgentManager {
 
     const nextRecord = {
       ...record,
-      ...(patch.title ? { title: patch.title } : {}),
+      ...(patch.title ? { title: patch.title, autoTitlePending: false } : {}),
       ...(patch.labels ? { labels: applyRecordPatch(record.labels, patch.labels) } : {}),
       ...(patch.metadata ? { metadata: applyRecordPatch(record.metadata, patch.metadata) } : {}),
       updatedAt: this.nextStoredUpdatedAt(record),
@@ -5492,6 +5604,7 @@ export class AgentManager {
        */
       launchedOptions: ProviderOptions;
       restoring?: boolean;
+      enableAutoTitle?: boolean;
       initialTitle?: string | null;
       publishWhenReady?: boolean;
       workspaceId?: string;
@@ -5537,6 +5650,10 @@ export class AgentManager {
         background: options.background === true,
         options,
       });
+      managed.autoTitlePending = await this.shouldUseProviderTitle(
+        managed,
+        options.enableAutoTitle,
+      );
       await this.restoreStoredAgentControls(managed);
 
       // Read history before publishing the agent: a provider failure must leave the
@@ -5574,6 +5691,7 @@ export class AgentManager {
       this.assertAgentRegistrationActive(managed);
       await this.persistSnapshot(managed, {
         title: initialPersistedTitle,
+        autoTitlePending: managed.autoTitlePending,
       });
       this.assertAgentRegistrationActive(managed);
       if (!options.publishWhenReady) {
@@ -5591,6 +5709,7 @@ export class AgentManager {
       this.assertAgentRegistrationActive(managed);
       this.emitState(managed, { persist: false });
       this.subscribeToSession(managed);
+      this.observeProviderTitle(managed);
       await this.drainSessionEvents(managed.id);
       this.assertAgentRegistrationActive(managed);
       return { ...managed };
@@ -5803,6 +5922,7 @@ export class AgentManager {
     cancelReason: string,
   ): ManagedAgentClosed {
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
+    agent.stopTitleObserver?.();
     this.agents.delete(agent.id);
     this.previousStatuses.delete(agent.id);
     if (agent.unsubscribeSession) {
@@ -6022,7 +6142,7 @@ export class AgentManager {
 
   private async persistSnapshot(
     agent: ManagedAgent,
-    options?: { title?: string | null; internal?: boolean },
+    options?: { title?: string | null; internal?: boolean; autoTitlePending?: boolean },
   ): Promise<void> {
     if (!this.registry) {
       return;
@@ -6551,6 +6671,7 @@ export class AgentManager {
         return this.onStreamTimelineEvent({ agent, event, options, flags });
       case "turn_completed":
         this.onStreamTurnCompleted({
+          options,
           agent,
           event,
           eventTurnId,
@@ -6694,7 +6815,87 @@ export class AgentManager {
     if (row) this.enqueueDurableTimelineUpdate(agentId, row);
   }
 
+  private async shouldUseProviderTitle(
+    agent: ActiveManagedAgent,
+    enable?: boolean,
+  ): Promise<boolean | undefined> {
+    if (
+      agent.internal ||
+      !this.registry ||
+      !(agent.session.generateSessionTitle || agent.session.watchSessionTitle)
+    )
+      return false;
+    if (enable !== undefined) return enable;
+    const record = await this.registry.get(agent.id);
+    return (
+      record?.autoTitlePending ?? (!record?.title && !agent.config.title?.trim() ? true : undefined)
+    );
+  }
+
+  private observeProviderTitle(agent: ActiveManagedAgent): void {
+    if (agent.stopTitleObserver || !agent.autoTitlePending || !agent.session.watchSessionTitle)
+      return;
+    agent.stopTitleObserver = agent.session.watchSessionTitle((title) => {
+      const sessionId = agent.session.id;
+      void this.runLifecycleMutation(agent.id, async () => {
+        if (
+          !agent.autoTitlePending ||
+          this.agents.get(agent.id) !== agent ||
+          agent.session.id !== sessionId
+        )
+          return;
+        const record = await this.registry?.get(agent.id);
+        if (record?.autoTitlePending && !record.archivedAt && record.title !== title) {
+          await this.setLiveTitle(agent, title, true);
+        }
+      }).catch((err) =>
+        this.logger.warn({ err, agentId: agent.id }, "Could not save native session title"),
+      );
+    });
+  }
+
+  private scheduleSessionTitle(agent: ActiveManagedAgent, turnId: string | undefined): void {
+    const rows = this.timelineStore.getRows(agent.id);
+    if (
+      !rows.some(
+        (row) =>
+          row.turnId === turnId && row.item.type === "assistant_message" && row.item.text.trim(),
+      )
+    )
+      return;
+    const prompt =
+      getFirstUserMessageTextFromRows(rows.filter((row) => row.turnId === turnId)) ??
+      (agent.forkedFrom ? null : getFirstUserMessageTextFromRows(rows));
+    if (!prompt || !agent.session.generateSessionTitle) return;
+    agent.autoTitlePending = false;
+    const sessionId = agent.session.id;
+    const finish = async (title: string | null) => {
+      await this.runLifecycleMutation(agent.id, async () => {
+        if (this.agents.get(agent.id) !== agent || agent.session.id !== sessionId) return;
+        const record = await this.registry?.get(agent.id);
+        if (!record?.autoTitlePending || record.archivedAt) return;
+        if (title) {
+          const name = (await agent.session.saveSessionTitle?.(title)) ?? title;
+          await this.setLiveTitle(agent, name);
+        } else {
+          await this.persistSnapshot(agent, { autoTitlePending: false });
+        }
+      });
+    };
+    void agent.session
+      .generateSessionTitle(prompt)
+      .then(finish)
+      .catch(async (err) => {
+        this.logger.warn({ err, agentId: agent.id }, "Could not name session after first reply");
+        await finish(null);
+      })
+      .catch((err) =>
+        this.logger.warn({ err, agentId: agent.id }, "Could not persist session title state"),
+      );
+  }
+
   private onStreamTurnCompleted(params: {
+    options?: HandleStreamEventOptions;
     agent: ActiveManagedAgent;
     event: Extract<AgentStreamEvent, { type: "turn_completed" }>;
     eventTurnId: string | undefined;
@@ -6714,6 +6915,12 @@ export class AgentManager {
       "agent.manager.turn.completed",
     );
     if (terminalDisposition === "stale") return;
+    if (
+      !params.options?.fromHistory &&
+      agent.autoTitlePending &&
+      agent.session.generateSessionTitle
+    )
+      this.scheduleSessionTitle(agent, eventTurnId);
     if (event.usage) {
       agent.lastUsage = { ...agent.lastUsage, ...event.usage };
     }
