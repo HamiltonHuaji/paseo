@@ -761,6 +761,19 @@ describe("relay external socket reconnect behavior", () => {
     await server.close();
   });
 
+  test("accepts a plugin worker that starts after the external hello deadline", async () => {
+    const server = createServer();
+    const socket = new MockSocket();
+    const attachment = await server.attachPluginSocket("slow-start", socket);
+    await vi.advanceTimersByTimeAsync(23_000);
+    expect(socket.readyState).toBe(1);
+    socket.emit("message", JSON.stringify(createHelloMessage("plugin:slow-start")));
+    await vi.waitFor(() => expect(sessionMock.instances).toHaveLength(1));
+    socket.emit("close", 1000, "done");
+    await attachment.closed;
+    await server.close();
+  });
+
   test("closes pending connection when hello timeout elapses", async () => {
     const server = createServer();
 
