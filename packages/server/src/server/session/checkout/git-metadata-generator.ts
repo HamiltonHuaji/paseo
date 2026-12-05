@@ -202,7 +202,7 @@ export function createAgentStructuredTextGeneration(deps: {
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
   getFocusedSelection: (
     cwd: string,
-  ) => ResolveStructuredGenerationProvidersOptions["currentSelection"];
+  ) => Promise<ResolveStructuredGenerationProvidersOptions["currentSelection"]>;
   logger: StructuredGenerationLogger;
 }): StructuredTextGeneration {
   return {
@@ -211,7 +211,7 @@ export function createAgentStructuredTextGeneration(deps: {
         cwd,
         providerSnapshotManager: deps.providerSnapshotManager,
         daemonConfig: deps.readDaemonConfig(),
-        currentSelection: deps.getFocusedSelection(cwd),
+        currentSelection: await deps.getFocusedSelection(cwd),
       });
       return generateStructuredAgentResponseWithFallback({
         manager: deps.agentManager,

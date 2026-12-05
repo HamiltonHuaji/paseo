@@ -346,6 +346,12 @@ Once the daemon reports the agent active, its tab follows normal archive propaga
 An empty active list cannot cancel an explicit History selection. Agent-detail loading does
 not own selection or release the explicit open.
 
+An agent ID still addresses its stored record after idle collection or a daemon restart.
+Resolve runtime settings and rewind in the agent's lifecycle queue, after any pending close.
+Stop on a stored agent has no run to cancel. Account usage needs a live login and returns an
+empty list for a closed agent. A plugin timeline append can use stored history without
+opening an interactive session.
+
 Persisted resume, native restore, and both live and stored-only archive enter the same per-agent
 lifecycle queue. Resume checks the durable archive state after entering that queue; an archived
 record always uses the history purpose. Detail, timeline, and fork-context reads request history

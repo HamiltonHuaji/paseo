@@ -15118,6 +15118,81 @@ test("a prompt racing idle cleanup waits for close and resumes exactly once", as
   expect(h.prompts).toEqual(["arrived while closing"]);
 });
 
+test("runtime settings arriving during idle collection use one resumed session", async () => {
+  const h = idleCleanupHarness();
+  const agent = await h.create();
+  h.probes[0] = async () => true;
+  const gate = deferred<void>();
+  h.holdClose(gate.promise);
+  const sweep = h.sweep({ now: h.later(61) });
+  await h.closeEntered.promise;
+  const model = h.manager.setAgentModel(agent.id, "new-model");
+  const mode = h.manager.setAgentMode(agent.id, "new-mode");
+  gate.resolve();
+  expect((await sweep).collected).toHaveLength(1);
+  await Promise.all([model, mode]);
+  expect(h.sessions).toHaveLength(2);
+  expect(h.manager.getAgent(agent.id)?.config).toMatchObject({
+    model: "new-model",
+    modeId: "new-mode",
+  });
+  expect(h.prompts).toEqual([]);
+});
+
+test.each(["reload", "archive"] as const)(
+  "%s queued behind idle collection uses the stored agent",
+  async (operation) => {
+    const h = idleCleanupHarness();
+    const agent = await h.create();
+    h.probes[0] = async () => true;
+    const gate = deferred<void>();
+    h.holdClose(gate.promise);
+    const sweep = h.sweep({ now: h.later(61) });
+    await h.closeEntered.promise;
+    const result =
+      operation === "reload"
+        ? h.manager.reloadAgentSession(agent.id)
+        : h.manager.archiveAgent(agent.id);
+    gate.resolve();
+    expect((await sweep).collected).toHaveLength(1);
+    await result;
+    if (operation === "reload") {
+      expect(h.manager.getAgent(agent.id)?.persistence?.sessionId).toBe(
+        agent.persistence?.sessionId,
+      );
+      expect(h.sessions).toHaveLength(2);
+    } else {
+      expect((await h.storage.get(agent.id))?.archivedAt).toEqual(expect.any(String));
+      expect(h.sessions).toHaveLength(1);
+    }
+  },
+);
+
+test("a plugin can append to a collected agent without launching a writer", async () => {
+  const h = idleCleanupHarness();
+  const agent = await h.create();
+  const item = {
+    type: "plugin",
+    pluginId: "example",
+    id: "result",
+    kind: "result",
+    version: 1,
+    data: { value: 2 },
+  } as const;
+  await h.manager.appendTimelineItem(agent.id, { type: "assistant_message", text: "original" });
+  h.probes[0] = async () => true;
+  expect((await h.sweep({ now: h.later(61) })).collected).toHaveLength(1);
+  await h.manager.appendTimelineItem(agent.id, item);
+  expect(h.manager.getAgent(agent.id)).toBeNull();
+  expect(h.sessions).toHaveLength(1);
+  expect(h.manager.getTimeline(agent.id)).toEqual([
+    { type: "assistant_message", text: "original" },
+    item,
+  ]);
+  await h.manager.archiveSnapshot(agent.id, new Date().toISOString());
+  await expect(h.manager.appendTimelineItem(agent.id, item)).rejects.toThrow("archived");
+});
+
 test("an out-of-band command racing idle cleanup waits for the resumed runtime", async () => {
   const h = idleCleanupHarness();
   const agent = await h.create();
@@ -17477,6 +17552,12 @@ test("history readers stay outside runtime metrics, retain metadata and retry a 
     expect(manager.listAgents()).toEqual([]);
     expect(await storage.get(agent.id)).toEqual(before);
     expect(events).toEqual([]);
+    await manager.deleteAgentState(agent.id);
+    expect(await manager.getLastAssistantMessage(agent.id)).toBe("Recovered answer");
+    expect(closedReaders).toBe(3);
+    expect(manager.getAgent(agent.id)).toBeNull();
+    expect(await storage.get(agent.id)).toEqual(before);
+
     await manager.markAgentUnread(agent.id);
     await manager.clearAgentAttention(agent.id);
     expect((await storage.get(agent.id))?.lastStatus).toBe("closed");
@@ -17747,6 +17828,7 @@ test.each([false, true])(
       const reopenedPage = await manager.fetchPersistedTimeline(before!, { limit: 1 });
       expect(reopenedPage?.hasOlder).toBe(true);
       expect(reopenedPage?.rows[0]?.item).toMatchObject({ messageId: "reply-2" });
+      expect(await manager.getLastAssistantMessage(source.id)).toBe("Later reply");
       const repeated = await manager.forkAgentFromConversation(
         selected,
         { provider: "codex", cwd: workdir },

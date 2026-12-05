@@ -468,6 +468,46 @@ test("plugin timeline items are sent only to clients that advertise support", as
   }
 });
 
+test("closed agents remain addressable for reads, stop and rewind", async () => {
+  await startDaemonWithMockAgents();
+  const { client } = await connectForFreshness("stored-agent");
+  const agent = await client.createAgent({
+    provider: "mock",
+    cwd: "/tmp",
+    model: "ten-second-stream",
+  });
+  await client.sendMessage(agent.id, "Emit 1 assistant messages before synthetic user message");
+  const completed = await client.waitForFinish(agent.id);
+  expect(completed.lastMessage).toBe("Synthetic pre-echo message 1");
+
+  const manager = daemon.daemon.agentManager;
+  await manager.closeAgent(agent.id);
+  // Drop the daemon's read cache, retaining the disk record and provider history.
+  await manager.deleteAgentState(agent.id);
+  expect((await client.fetchAgent(agent.id))?.agent.status).toBe("closed");
+  await client.cancelAgent(agent.id);
+  expect((await client.listUsageReports({ agentId: agent.id })).reports).toEqual([]);
+  expect((await client.waitForFinish(agent.id)).lastMessage).toBe(completed.lastMessage);
+  const timeline = await client.fetchAgentTimeline(agent.id, { direction: "tail" });
+  const target = timeline.entries.find((entry) => entry.item.type === "user_message")?.item;
+  if (target?.type !== "user_message" || !target.messageId)
+    throw new Error("Missing provider message ID");
+  expect(manager.getAgent(agent.id)).toBeNull();
+
+  await client.rewindAgent(agent.id, target.messageId, "conversation");
+  expect(manager.getAgent(agent.id)?.id).toBe(agent.id);
+  expect(
+    (await client.fetchAgentTimeline(agent.id, { direction: "tail" })).entries.map(
+      (row) => row.item.type,
+    ),
+  ).toEqual(["user_message"]);
+  await client.archiveAgent(agent.id);
+  await expect(client.rewindAgent(agent.id, target.messageId, "conversation")).rejects.toThrow(
+    "archived",
+  );
+  expect(manager.getAgent(agent.id)).toBeNull();
+}, 30_000);
+
 test("rewind routes replacement completion by source capability and subscription", async () => {
   await daemon.close();
   daemon = await createTestPaseoDaemon({

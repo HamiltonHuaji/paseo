@@ -39,7 +39,7 @@ interface KnownReport {
 }
 
 export interface AgentUsageLookup {
-  hasAgent(id: string): boolean;
+  hasAgent(id: string): boolean | Promise<boolean>;
   usageSession(id: string): AgentUsageSession | null;
   resolveLaunch?(
     provider: string,
@@ -98,7 +98,7 @@ export class UsageSourceRegistry {
     let ids: string[];
     let reports = this.known;
     if (options.agentId !== undefined) {
-      if (!this.agents.hasAgent(options.agentId))
+      if (!(await this.agents.hasAgent(options.agentId)))
         throw new Error(`Unknown agent: ${options.agentId}`);
       reports = await this.discoverAgent(options.agentId);
       this.mergeKnown();
@@ -177,7 +177,7 @@ export class UsageSourceRegistry {
 
   private pruneAgents(): void {
     for (const id of this.byAgent.keys()) {
-      if (!this.agents.hasAgent(id)) this.byAgent.delete(id);
+      if (!this.agents.usageSession(id)) this.byAgent.delete(id);
     }
     this.mergeKnown();
   }

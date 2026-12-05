@@ -170,13 +170,29 @@ describe("agent lifecycle commands", () => {
     manager.liveAgents.set("agent-1", managedAgent("agent-1", "running"));
     manager.inFlightAgentIds.add("agent-1");
 
-    const result = await cancelAgentRunCommand({ agentManager: manager, logger }, "agent-1");
+    const result = await cancelAgentRunCommand(
+      { agentManager: manager, agentStorage: storage, logger },
+      "agent-1",
+    );
 
     expect(result).toEqual({
       agent: manager.liveAgents.get("agent-1"),
       cancelled: true,
     });
     expect(manager.cancelledAgentIds).toEqual(["agent-1"]);
+  });
+
+  test("a stored agent has no run to stop and a missing agent is rejected", async () => {
+    const agentStorage = new FakeLifecycleAgentStorage();
+    const agentManager = new FakeLifecycleAgentManager(agentStorage);
+    const deps = { agentStorage, agentManager, logger };
+    agentStorage.records.set("closed", storedAgent("closed"));
+    await expect(cancelAgentRunCommand(deps, "closed")).resolves.toEqual({
+      agent: null,
+      cancelled: false,
+    });
+    await expect(cancelAgentRunCommand(deps, "missing")).rejects.toThrow("not found");
+    expect(agentManager.cancelledAgentIds).toEqual([]);
   });
 
   test("accepts a stop when the run settles during cancellation", async () => {
@@ -187,7 +203,7 @@ describe("agent lifecycle commands", () => {
     manager.settledDuringCancellationAgentIds.add("agent-1");
 
     await expect(
-      cancelAgentRunCommand({ agentManager: manager, logger }, "agent-1"),
+      cancelAgentRunCommand({ agentManager: manager, agentStorage: storage, logger }, "agent-1"),
     ).resolves.toEqual({
       agent: manager.liveAgents.get("agent-1"),
       cancelled: false,

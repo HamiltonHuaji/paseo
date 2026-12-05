@@ -132,7 +132,7 @@ import {
   type WorkspaceLabelService,
 } from "./workspace-labels/index.js";
 
-import { AgentManager, AgentRunCancellationError } from "./agent/agent-manager.js";
+import { AgentManager } from "./agent/agent-manager.js";
 import { buildTimelinePromptIndex } from "./agent/timeline-prompt-index.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type {
@@ -1837,28 +1837,23 @@ export class Session {
     return source ? (this.clientSources.get(source)?.activity ?? null) : null;
   }
 
-  private getFocusedAgentSelectionForCwd(cwd: string):
-    | {
-        provider?: string | null;
-        model?: string | null;
-        thinkingOptionId?: string | null;
-      }
-    | undefined {
+  private async getFocusedAgentSelectionForCwd(cwd: string) {
     const focusedAgentId = this.getClientActivity()?.focusedAgentId;
     if (!focusedAgentId) {
       return undefined;
     }
 
-    const agent = this.agentManager.getAgent(focusedAgentId);
+    const agent =
+      this.agentManager.getAgent(focusedAgentId) ?? (await this.agentStorage.get(focusedAgentId));
     if (!agent || agent.cwd !== cwd) {
       return undefined;
     }
 
     return {
       provider: agent.provider,
-      model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
+      model: agent.runtimeInfo?.model ?? agent.config?.model ?? null,
       thinkingOptionId:
-        agent.runtimeInfo?.thinkingOptionId ?? agent.config.thinkingOptionId ?? null,
+        agent.runtimeInfo?.thinkingOptionId ?? agent.config?.thinkingOptionId ?? null,
     };
   }
 
@@ -1898,44 +1893,14 @@ export class Session {
    * Returns once the manager confirms the stream has been cancelled.
    */
   private async interruptAgentIfRunning(agentId: string): Promise<void> {
-    const snapshot = this.agentManager.getAgent(agentId);
-    if (!snapshot) {
-      this.sessionLogger.trace({ agentId }, "agent.session.interrupt.not_found");
-      throw new Error(`Agent ${agentId} not found`);
-    }
-
-    const hasInFlightRun = this.agentManager.hasInFlightRun(agentId);
-    if (!hasInFlightRun) {
-      this.sessionLogger.trace(
-        {
-          agentId,
-          provider: snapshot.provider,
-          lifecycle: snapshot.lifecycle,
-          hasInFlightRun,
-        },
-        "agent.session.interrupt.skip_not_running",
-      );
-      return;
-    }
-
-    this.sessionLogger.debug(
-      { agentId, lifecycle: snapshot.lifecycle, hasInFlightRun },
-      "interruptAgentIfRunning: interrupting",
+    await cancelAgentRunCommand(
+      {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      },
+      agentId,
     );
-
-    const t0 = Date.now();
-    const cancellation = await this.agentManager.cancelAgentRun(agentId);
-    this.sessionLogger.debug(
-      { agentId, cancellation: cancellation.status, durationMs: Date.now() - t0 },
-      "interruptAgentIfRunning: cancelAgentRun completed",
-    );
-    if (cancellation.status === "refused") {
-      this.sessionLogger.warn(
-        { agentId },
-        "interruptAgentIfRunning: reported running but no active run was cancelled",
-      );
-      throw new AgentRunCancellationError(agentId, "stop");
-    }
   }
 
   private hasActiveAgentRun(agentId: string | null): boolean {
@@ -5724,7 +5689,9 @@ export class Session {
             cwd: resolvedIntent.config.cwd,
             firstAgentContext,
           },
-          { currentSelection: this.getFocusedAgentSelectionForCwd(resolvedIntent.config.cwd) },
+          {
+            currentSelection: await this.getFocusedAgentSelectionForCwd(resolvedIntent.config.cwd),
+          },
         );
       }
       this.createAgentLifecycleDispatch.registerAutoArchiveIfRequested({
@@ -6055,13 +6022,9 @@ export class Session {
     this.sessionLogger.info({ agentId }, `Cancel request received for agent ${agentId}`);
 
     try {
-      await cancelAgentRunCommand(
-        { agentManager: this.agentManager, logger: this.sessionLogger },
-        agentId,
-      );
+      await this.interruptAgentIfRunning(agentId);
       if (requestId) {
-        const agent = this.agentManager.getAgent(agentId);
-        const payload = agent ? await this.buildAgentPayload(agent) : null;
+        const payload = await this.getAgentPayloadById(agentId);
         this.emit({
           type: "cancel_agent_response",
           payload: {
@@ -6316,6 +6279,7 @@ export class Session {
       const agent = this.agentManager.getAgent(agentId);
       const stored = agent ? null : await this.agentStorage.get(agentId);
 
+      if (stored?.archivedAt && !draftConfig) throw new Error(`Agent is archived: ${agentId}`);
       if (agent?.session?.listCommands) {
         const commands = dedupeSlashCommands(await agent.session.listCommands());
         this.emit({
@@ -6330,7 +6294,7 @@ export class Session {
         return;
       }
 
-      if (!agent && (draftConfig || (stored && !stored.archivedAt))) {
+      if (!agent && (draftConfig || stored)) {
         const commandConfig =
           stored && !stored.archivedAt
             ? { ...buildConfigOverrides(stored), provider: stored.provider, cwd: stored.cwd }
@@ -6665,7 +6629,7 @@ export class Session {
    */
   private async readSettledAgent(
     agentId: string,
-  ): Promise<{ record: StoredAgentRecord; lastMessage: string | null } | null> {
+  ): Promise<{ record: StoredAgentRecord; lastMessage?: string | null } | null> {
     const retired = this.agentManager.getRetiredInternalAgent(agentId);
     if (retired) {
       return { record: retired.record, lastMessage: retired.lastMessage };
@@ -6674,7 +6638,7 @@ export class Session {
     if (!record || record.internal) {
       return null;
     }
-    return { record, lastMessage: await this.agentManager.getLastAssistantMessage(agentId) };
+    return { record };
   }
 
   private async getAgentPayloadById(agentId: string): Promise<AgentSnapshotPayload | null> {
@@ -8314,7 +8278,7 @@ export class Session {
           cwd: workspace.cwd,
           firstAgentContext,
         },
-        { currentSelection: this.getFocusedAgentSelectionForCwd(workspace.cwd) },
+        { currentSelection: await this.getFocusedAgentSelectionForCwd(workspace.cwd) },
       );
     }
     return descriptor;
@@ -8885,10 +8849,18 @@ export class Session {
         createPaseoWorktree: (workflowInput, serviceOptions) =>
           this.createPaseoWorktree(workflowInput, serviceOptions),
         warmWorkspaceGitData: (workspace) => this.warmWorkspaceGitDataForWorkspace(workspace),
-        autoNameWorkspaceBranchForFirstAgent: (autoNameInput) =>
-          this.workspaceAutoName.scheduleForWorktree(autoNameInput, {
-            currentSelection: this.getFocusedAgentSelectionForCwd(autoNameInput.workspace.cwd),
-          }),
+        autoNameWorkspaceBranchForFirstAgent: (autoNameInput) => {
+          void this.getFocusedAgentSelectionForCwd(autoNameInput.workspace.cwd)
+            .then((currentSelection) =>
+              this.workspaceAutoName.scheduleForWorktree(autoNameInput, { currentSelection }),
+            )
+            .catch((err) =>
+              this.sessionLogger.warn(
+                { err },
+                "Failed to resolve focused agent for worktree naming",
+              ),
+            );
+        },
         startWorkspaceSetup: (workspaceId, operation) =>
           this.workspaceSetupRuntime.start(workspaceId, operation),
         assertWorkspaceAutomationAllowed: (workspaceId) =>
@@ -9646,6 +9618,9 @@ export class Session {
     try {
       const target = await this.resolveBackgroundWorkAgent(msg.agentId);
       if ("error" in target) throw new Error(target.error);
+      if (!target.agent && !isDaemonBackgroundWorkItem({ id: msg.itemId })) {
+        throw new Error("Background work cannot be stopped");
+      }
       await this.agentManager.stopAgentBackgroundWork({
         agentId: msg.agentId,
         itemId: msg.itemId,
@@ -10115,7 +10090,14 @@ export class Session {
           });
           return;
         }
-        const { record, lastMessage } = settled;
+        const { record } = settled;
+        const lastMessage =
+          settled.lastMessage === undefined
+            ? await this.agentManager.getLastAssistantMessage(
+                agentId,
+                AbortSignal.any([abortController.signal, sourceSignal]),
+              )
+            : settled.lastMessage;
         const final = this.buildStoredAgentPayload(record);
         let status: "permission" | "error" | "idle";
         if (record.attentionReason === "permission") {
@@ -10159,8 +10141,9 @@ export class Session {
     } catch (error) {
       if (sourceSignal.aborted) return;
       const isAbort =
-        error instanceof Error &&
-        (error.name === "AbortError" || error.message.toLowerCase().includes("aborted"));
+        abortController.signal.aborted ||
+        (error instanceof Error &&
+          (error.name === "AbortError" || error.message.toLowerCase().includes("aborted")));
       if (!isAbort) {
         const message = errorToFriendlyMessage(error);
         this.sessionLogger.error({ err: error, agentId }, "wait_for_finish_request failed");

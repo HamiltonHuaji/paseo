@@ -47,7 +47,7 @@ export interface AgentLifecycleCommandDependencies {
 }
 
 export interface CancelAgentRunResult {
-  agent: LifecycleAgentSnapshot;
+  agent: LifecycleAgentSnapshot | null;
   cancelled: boolean;
 }
 
@@ -56,12 +56,16 @@ interface RequestedAgentRunCancellation extends CancelAgentRunResult {
 }
 
 async function requestAgentRunCancellation(
-  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "logger">,
+  dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
 ): Promise<RequestedAgentRunCancellation> {
   const { agentManager, logger } = dependencies;
   const agent = agentManager.getAgent(agentId);
   if (!agent) {
+    const record = await dependencies.agentStorage.get(agentId);
+    if (record && !record.internal) {
+      return { agent: null, cancelled: false, cancellation: { status: "not_running" } };
+    }
     logger.trace({ agentId }, "cancelAgentRunCommand: agent not found");
     throw new Error(`Agent ${agentId} not found`);
   }
@@ -94,7 +98,7 @@ async function requestAgentRunCancellation(
 }
 
 export async function cancelAgentRunCommand(
-  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "logger">,
+  dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
 ): Promise<CancelAgentRunResult> {
   const result = await requestAgentRunCancellation(dependencies, agentId);
