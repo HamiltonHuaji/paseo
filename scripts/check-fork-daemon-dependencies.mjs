@@ -144,7 +144,7 @@ async function tracePackage(root, files, packages) {
     "node_modules/@getpaseo/server/dist/scripts/supervisor-entrypoint.js",
     "node_modules/@getpaseo/server/dist/server/server/daemon-worker.js",
     "node_modules/@getpaseo/server/dist/server/terminal/terminal-worker-process.js",
-    "node_modules/@getpaseo/server/dist/server/server/plugins/plugin-process.js",
+    "node_modules/@getpaseo/server/dist/server/server/plugins/plugin-process.bundle.mjs",
     "node_modules/@getpaseo/server/dist/server/server/speech/providers/local/worker-process.js",
   ].map((file) => path.join(root, file));
   entries.push(
