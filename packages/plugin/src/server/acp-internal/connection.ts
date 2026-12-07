@@ -73,7 +73,10 @@ const WARM_PROBE_IDLE_MS = 5_000;
 function readPluginPackageVersion(): string {
   try {
     const manifest = JSON.parse(
-      readFileSync(new URL("../../../package.json", import.meta.url), "utf8"),
+      readFileSync(
+        new URL("../../package.json", import.meta.resolve("@getpaseo/plugin/server/acp")),
+        "utf8",
+      ),
     ) as { version?: unknown };
     if (typeof manifest.version === "string" && manifest.version.trim().length > 0) {
       return manifest.version.trim();

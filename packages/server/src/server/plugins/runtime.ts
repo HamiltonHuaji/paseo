@@ -285,7 +285,7 @@ export interface PluginPaseoSessionHost {
 
 function resolveWorkerUrl(): URL {
   return new URL(
-    import.meta.url.endsWith(".ts") ? "./plugin-process.ts" : "./plugin-process.js",
+    import.meta.url.endsWith(".ts") ? "./plugin-process.ts" : "./plugin-process.bundle.mjs",
     import.meta.url,
   );
 }

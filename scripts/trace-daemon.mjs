@@ -80,6 +80,7 @@ const entries = [
   "packages/cli/dist/index.js",
   "packages/server/dist/scripts/supervisor-entrypoint.js",
   "packages/server/dist/server/terminal/terminal-worker-process.js",
+  "packages/server/dist/server/server/plugins/plugin-process.bundle.mjs",
   "packages/server/dist/server/server/speech/providers/local/worker-process.js",
   ...(traceDesktop
     ? [
