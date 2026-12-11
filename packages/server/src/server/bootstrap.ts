@@ -336,7 +336,6 @@ import { DaemonExecutions } from "./hub/daemon-executions.js";
 import { PluginService } from "./plugins/index.js";
 import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { ManagedPluginSources } from "./plugins/managed-source.js";
-import { AntigravityClient } from "./agent/providers/antigravity/client.js";
 import { createAntigravityUsageSource } from "./agent/providers/antigravity/usage.js";
 
 const MCP_DEBUG_BATCH_LIMIT = 10;
@@ -1169,10 +1168,9 @@ export async function createPaseoDaemon(
   });
   const providerSnapshotManager = agentProviderRuntime.snapshotManager;
   pluginRuntime.registerUsageSource(
-    createAntigravityUsageSource(() => {
-      const client = providerSnapshotManager.getAgentManagerProviderState().clients.antigravity;
-      return client instanceof AntigravityClient ? client : undefined;
-    }),
+    createAntigravityUsageSource(
+      () => providerSnapshotManager.getAgentManagerProviderState().clients.antigravity,
+    ),
   );
   daemonConfigStore.onFieldChange("catalogRefreshTimeoutMs", (value) => {
     providerSnapshotManager.setRefreshTimeoutMs(typeof value === "number" ? value : undefined);

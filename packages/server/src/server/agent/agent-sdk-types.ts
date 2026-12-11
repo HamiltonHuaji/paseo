@@ -10,7 +10,11 @@ import type {
   ToolPolicy,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
-import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
+import type {
+  AgentAttachment,
+  ProviderInstallationInspection,
+  UsageReport,
+} from "@getpaseo/protocol/messages";
 import type {
   ProviderCatalogRefreshMode,
   ProviderInspection,
@@ -953,6 +957,8 @@ export interface AgentClient {
   resolveUsageLaunch?(): Promise<
     import("@getpaseo/plugin/server/provider").ProviderLaunch | undefined
   >;
+  /** Account quota queried through this client's shared provider runtime. */
+  fetchUsage?(signal?: AbortSignal): Promise<UsageReport>;
   readonly provider: AgentProvider;
   readonly capabilities: AgentCapabilityFlags;
   openHistoryReader?(

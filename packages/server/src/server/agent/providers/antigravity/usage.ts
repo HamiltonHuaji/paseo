@@ -9,7 +9,7 @@ import {
 } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
 import type { UsageSource } from "../../../plugins/usage-sources/index.js";
-import type { AntigravityClient } from "./client.js";
+import type { AgentClient } from "../../agent-sdk-types.js";
 import { AntigravityRpcError, type AntigravityRpc } from "./native-rpc.js";
 
 const HUB_SIGN_IN_HINT =
@@ -358,7 +358,7 @@ export async function readAntigravityUsage(
 }
 
 export function createAntigravityUsageSource(
-  getClient: () => Pick<AntigravityClient, "isAvailable" | "fetchUsage"> | undefined,
+  getClient: () => Pick<AgentClient, "isAvailable" | "fetchUsage"> | undefined,
 ): UsageSource {
   return {
     id: "antigravity",
@@ -368,7 +368,7 @@ export function createAntigravityUsageSource(
     async discover(scope: UsageScope) {
       if (scope.kind === "session" && scope.provider !== "antigravity") return [];
       const client = getClient();
-      if (!client || !(await client.isAvailable())) return [];
+      if (!client?.fetchUsage || !(await client.isAvailable())) return [];
       return [
         {
           key: "default",
@@ -380,7 +380,7 @@ export function createAntigravityUsageSource(
     },
     async fetch() {
       const client = getClient();
-      if (!client) throw new Error("Antigravity provider is unavailable");
+      if (!client?.fetchUsage) throw new Error("Antigravity provider is unavailable");
       return client.fetchUsage();
     },
   };

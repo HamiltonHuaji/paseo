@@ -1,8 +1,70 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { UsageReport } from "@getpaseo/protocol/messages";
+import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import { UsageSourceRegistry } from "../../../plugins/usage-sources/index.js";
+import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
+import { AntigravityClient } from "./client.js";
 import { AntigravityRpcError } from "./native-rpc.js";
 import { createAntigravityUsageSource, readAntigravityUsage } from "./usage.js";
 
 describe("antigravity usage", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each<UsageReport>([
+    {
+      status: "available",
+      windows: [{ id: "gemini-5h", label: "5-hour", usedPct: 60, resetsAt: null }],
+    },
+    {
+      status: "unavailable",
+      problem: { kind: "rejected", status: 401, refreshedBy: "agy" },
+    },
+  ])("lists $status Hub usage through the configured provider registry", async (report) => {
+    // Isolate the external account query while retaining the real client and registry wrappers.
+    const fetchUsage = vi
+      .spyOn(AntigravityClient.prototype, "fetchUsage")
+      .mockImplementation(async function (this: AntigravityClient) {
+        expect(this).toBeInstanceOf(AntigravityClient);
+        return report;
+      });
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      runtimeSettings: { antigravity: { command: [process.execPath] } },
+    });
+    try {
+      const registry = new UsageSourceRegistry();
+      registry.register(
+        createAntigravityUsageSource(
+          () => manager.getAgentManagerProviderState().clients.antigravity,
+        ),
+      );
+      const entries = await registry.listReports();
+      expect(entries).toMatchObject([
+        { id: "antigravity:default", sourceId: "antigravity", report },
+      ]);
+      expect(fetchUsage).toHaveBeenCalledOnce();
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
+  it("does not discover usage for a disabled Antigravity provider", async () => {
+    const fetchUsage = vi.spyOn(AntigravityClient.prototype, "fetchUsage");
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: { antigravity: { enabled: false } },
+    });
+    try {
+      const source = createAntigravityUsageSource(
+        () => manager.getAgentManagerProviderState().clients.antigravity,
+      );
+      expect(await source.discover({ kind: "global" })).toEqual([]);
+      expect(fetchUsage).not.toHaveBeenCalled();
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
   it("maps RetrieveUserQuotaSummary groups and GetUserStatus plan into UsageReport windows", async () => {
     const rpc = {
       call: vi.fn(
