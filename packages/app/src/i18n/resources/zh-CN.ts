@@ -2597,6 +2597,28 @@ export const zhCN: TranslationResources = {
       empty: "插件添加文件面板后会显示在这里",
     },
     notifications: {
+      android: {
+        title: "Android 后台连接",
+        duration: "离开应用后保持连接",
+        description:
+          "在此时限内继续连接并接收事件。返回应用后，下次切到后台会重新计时；也可从通知栏停止。",
+        disabled: "关闭",
+        minutes: "{{count}} 分钟",
+        saved: "已保存后台时限",
+        granted: "已允许系统通知",
+        permission: "允许系统通知",
+        notificationHint: "有连接时接收事件通知；断开后的通知需要另行接入推送服务。",
+        allow: "允许",
+        test: "发送测试通知",
+        testBody: "本地通知可以正常显示。",
+        testSent: "已提交通知，请查看通知栏。",
+        oemHint:
+          "小米：将应用省电设为“无限制”。一加／OPPO：允许后台活动。同时检查通知渠道；不同系统版本的菜单名称可能不同。",
+        batteryUnrestricted: "Android 电池优化已关闭，厂商限制仍可能生效。",
+        batteryOptimized: "Android 电池优化已开启；厂商的后台设置需另行检查。",
+        appSettings: "应用设置",
+        batterySettings: "电池优化",
+      },
       title: "通知",
       enabled: {
         label: "启用通知",

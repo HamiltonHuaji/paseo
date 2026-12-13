@@ -30,6 +30,11 @@ import {
 } from "@/components/sidebar/display-preferences/row-items";
 import { isNative } from "@/constants/platform";
 import {
+  BackgroundMinutesSchema,
+  DEFAULT_BACKGROUND_MINUTES,
+  type BackgroundMinutes,
+} from "@/android-background/preferences";
+import {
   DEFAULT_CONTENT_MAX_WIDTH,
   FONT_SIZE,
   PLUGIN_THEME_PREFERENCE,
@@ -131,6 +136,7 @@ export interface AppSettings {
   openInSidePane: OpenInSidePanePreferences;
   pullRequestOpenLocation: PullRequestOpenLocation;
   notifications: NotificationPreferences;
+  androidBackgroundMinutes: BackgroundMinutes;
 }
 
 export type AppSettingsUpdate =
@@ -191,6 +197,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   openInSidePane: DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
   pullRequestOpenLocation: "explorer",
   notifications: DEFAULT_NOTIFICATION_PREFERENCES,
+  androidBackgroundMinutes: DEFAULT_BACKGROUND_MINUTES,
 };
 
 export const DEFAULT_APP_SETTINGS: Settings = {
@@ -329,6 +336,7 @@ const StoredAppSettingsSchema = z
       .unknown()
       .transform((value) => normalizeNotificationPreferences(value))
       .catch(DEFAULT_NOTIFICATION_PREFERENCES),
+    androidBackgroundMinutes: BackgroundMinutesSchema.catch(DEFAULT_BACKGROUND_MINUTES),
     // COMPAT(explorerSidebarRouting): replaced by source-specific side-pane preferences in v0.6.
     openSupportingTabsInSidePanel: z.boolean().optional().catch(undefined),
     // COMPAT(rendererDesktopSettings): these fields used to share this renderer-owned key.

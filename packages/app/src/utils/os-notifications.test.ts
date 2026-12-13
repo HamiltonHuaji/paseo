@@ -287,3 +287,81 @@ describe("sendOsNotification", () => {
     });
   });
 });
+
+describe("fork Android local notifications", () => {
+  async function loadAndroid(input: { granted: boolean; appState?: string; fork?: boolean }) {
+    vi.resetModules();
+    const notifications = {
+      AndroidImportance: { HIGH: 4 },
+      PermissionStatus: { UNDETERMINED: "undetermined" },
+      getPermissionsAsync: vi.fn(async () => ({
+        granted: input.granted,
+        status: input.granted ? "granted" : "undetermined",
+        canAskAgain: true,
+      })),
+      requestPermissionsAsync: vi.fn(async () => ({ granted: true })),
+      setNotificationChannelAsync: vi.fn(async () => null),
+      scheduleNotificationAsync: vi.fn(async () => "local-event"),
+    };
+    vi.doMock("expo-notifications", () => notifications);
+    vi.doMock("react-native", () => ({
+      AppState: { currentState: input.appState ?? "active" },
+    }));
+    vi.doMock("@/constants/build-profile", () => ({
+      isForkBuild: input.fork ?? true,
+      isFdroidBuild: false,
+    }));
+    return { notifications, sender: await import("./os-notifications.android") };
+  }
+
+  afterEach(() => {
+    vi.doUnmock("expo-notifications");
+    vi.doUnmock("@/constants/build-profile");
+    vi.doUnmock("react-native");
+    vi.resetModules();
+  });
+
+  it("creates the Android channel before requesting permission without a push token", async () => {
+    const { sender, notifications } = await loadAndroid({ granted: false });
+    expect(await sender.ensureOsNotificationPermission()).toBe(true);
+    expect(notifications.setNotificationChannelAsync.mock.invocationCallOrder[0]).toBeLessThan(
+      notifications.requestPermissionsAsync.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("delivers a connected background event with its original notification-open target", async () => {
+    const { sender, notifications } = await loadAndroid({
+      granted: true,
+      appState: "background",
+    });
+    const data = { serverId: "host", agentId: "agent", reason: "finished" };
+    expect(await sender.sendOsNotification({ title: "Agent finished", data })).toBe(true);
+    expect(notifications.scheduleNotificationAsync).toHaveBeenCalledWith({
+      content: {
+        title: "Agent finished",
+        body: undefined,
+        sound: "default",
+        data: { ...data, paseoLocalNotification: true },
+      },
+      trigger: { channelId: "paseo-session-events" },
+    });
+    expect(notifications.requestPermissionsAsync).not.toHaveBeenCalled();
+  });
+
+  it("does not try to open permission dialogs from a background event", async () => {
+    const { sender, notifications } = await loadAndroid({
+      granted: false,
+      appState: "background",
+    });
+    expect(await sender.ensureOsNotificationPermission()).toBe(false);
+    expect(await sender.sendOsNotification({ title: "Agent finished" })).toBe(false);
+    expect(notifications.requestPermissionsAsync).not.toHaveBeenCalled();
+    expect(notifications.scheduleNotificationAsync).not.toHaveBeenCalled();
+  });
+
+  it("keeps official Android remote-push delivery from producing duplicate local notifications", async () => {
+    const { sender, notifications } = await loadAndroid({ granted: true, fork: false });
+    expect(await sender.sendOsNotification({ title: "Agent finished" })).toBe(false);
+    expect(notifications.scheduleNotificationAsync).not.toHaveBeenCalled();
+  });
+});

@@ -154,6 +154,7 @@ import {
 import { PluginCatalogSync } from "@/plugins";
 import { NotificationOpenRouter } from "@/notification-open/react";
 import { ensureOsNotificationPermission } from "@/utils/os-notifications";
+import { AndroidBackgroundSession } from "@/android-background/bootstrap";
 
 polyfillCrypto();
 
@@ -407,6 +408,7 @@ function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
 
   return (
     <HostRuntimeBootstrapContext.Provider value={state}>
+      <AndroidBackgroundSession />
       {children}
     </HostRuntimeBootstrapContext.Provider>
   );

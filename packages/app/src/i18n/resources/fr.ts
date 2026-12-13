@@ -2542,6 +2542,31 @@ export const fr: TranslationResources = {
       empty: "Les panneaux de fichier apparaissent ici quand un plugin en ajoute un",
     },
     notifications: {
+      android: {
+        title: "Connexion Android en arrière-plan",
+        duration: "Durée de connexion après avoir quitté l’application",
+        description:
+          "Poursuivre la connexion et la réception des événements pendant cette durée. Revenir dans l’application réinitialise la prochaine période. Arrêt possible depuis la notification.",
+        disabled: "Désactivé",
+        minutes: "{{count}} minutes",
+        saved: "Durée enregistrée",
+        granted: "Notifications système autorisées",
+        permission: "Autoriser les notifications système",
+        notificationHint:
+          "Recevoir les événements pendant la connexion. Hors connexion, un service push est nécessaire.",
+        allow: "Autoriser",
+        test: "Envoyer une notification de test",
+        testBody: "Les notifications locales fonctionnent.",
+        testSent: "Notification envoyée ; consultez le volet des notifications.",
+        oemHint:
+          "Xiaomi : choisir Aucune restriction pour la batterie. OnePlus / OPPO : autoriser l’activité en arrière-plan. Vérifiez aussi les canaux de notification. Les noms varient selon le système.",
+        batteryUnrestricted:
+          "L’optimisation Android est désactivée ; les restrictions du fabricant peuvent s’appliquer.",
+        batteryOptimized:
+          "L’optimisation Android est activée. Les réglages du fabricant sont distincts.",
+        appSettings: "Paramètres de l’application",
+        batterySettings: "Optimisation de la batterie",
+      },
       title: "Notifications",
       enabled: {
         label: "Activer les notifications",

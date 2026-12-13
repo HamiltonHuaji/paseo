@@ -16,6 +16,8 @@ import { Alert } from "@/components/ui/alert";
 import { Switch } from "@/components/ui/switch";
 import { isNative } from "@/constants/platform";
 import { DesktopNotificationsSection } from "@/desktop/components/desktop-notifications-section";
+import { AndroidBackgroundSettings } from "@/android-background/settings";
+import { isForkBuild } from "@/constants/build-profile";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useConfiguredPluginsAcrossHosts } from "@/plugins/plugin-list";
 import { useInstalledPlugins } from "@/plugins/registry";
@@ -140,7 +142,7 @@ export function NotificationsSection() {
     [preferences.plugins.muted],
   );
   const showLegacyHostHint = useMemo(
-    () => isNative && hasConnectedHostMissingPushPreferences(hosts, sessions),
+    () => isNative && !isForkBuild && hasConnectedHostMissingPushPreferences(hosts, sessions),
     [hosts, sessions],
   );
 
@@ -198,6 +200,7 @@ export function NotificationsSection() {
 
   return (
     <View>
+      <AndroidBackgroundSettings />
       <SettingsSection
         title={t("settings.notifications.title")}
         testID="notifications-master-section"

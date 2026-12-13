@@ -2543,6 +2543,31 @@ export const es: TranslationResources = {
       empty: "Los paneles de archivo aparecen aquí cuando un plugin añade uno",
     },
     notifications: {
+      android: {
+        title: "Conexión de Android en segundo plano",
+        duration: "Mantener la conexión al salir de la aplicación",
+        description:
+          "Continuar conectando y recibiendo eventos durante este tiempo. Volver a la aplicación reinicia el siguiente período. Puedes detenerlo desde la notificación.",
+        disabled: "Desactivado",
+        minutes: "{{count}} minutos",
+        saved: "Duración guardada",
+        granted: "Notificaciones del sistema permitidas",
+        permission: "Permitir notificaciones del sistema",
+        notificationHint:
+          "Recibe eventos mientras haya conexión. Sin conexión se necesita un servicio push.",
+        allow: "Permitir",
+        test: "Enviar notificación de prueba",
+        testBody: "Las notificaciones locales funcionan.",
+        testSent: "Notificación enviada; revisa el panel de notificaciones.",
+        oemHint:
+          "Xiaomi: configura la batería como Sin restricciones. OnePlus / OPPO: permite la actividad en segundo plano. Revisa también los canales de notificación. Los menús varían según el sistema.",
+        batteryUnrestricted:
+          "La optimización de Android está desactivada; pueden aplicarse restricciones del fabricante.",
+        batteryOptimized:
+          "La optimización de Android está activada. Los ajustes del fabricante son independientes.",
+        appSettings: "Ajustes de la aplicación",
+        batterySettings: "Optimización de batería",
+      },
       title: "Notificaciones",
       enabled: {
         label: "Activar notificaciones",

@@ -27,6 +27,12 @@ generation and presence remain daemon concerns.
 
 ## Native delivery
 
+Fork Android displays connected host events as local notifications. Permission and
+channel setup must run independently of Expo push-token registration, which the
+fork disables. Reuse notification preferences, focused-agent suppression, and
+notification-open for taps. A disconnected fork cannot receive new events through
+this path.
+
 Keep the router instance at module scope. Android's `singleTask` Activity can
 finish on Back while its JS context remains alive. A React ref is lost when the
 root remounts; process-local handled IDs must survive that remount.
@@ -60,8 +66,10 @@ read by Expo arrives under `userInfo.body`; simulator payloads must match:
 An Android FCM launch intent needs `google.message_id` and a JSON `body` extra.
 An arbitrary Activity launch with data extras does not exercise Expo's FCM path.
 
-Foreground pushes remain in Notification Center without a banner or sound.
-This preserves notifications sent with stale presence information.
+Foreground remote pushes remain in Notification Center without a banner or sound.
+This preserves notifications sent with stale presence information. Fork local
+notifications are already filtered against current presence and may show a banner
+and sound.
 
 ## Startup and verification
 

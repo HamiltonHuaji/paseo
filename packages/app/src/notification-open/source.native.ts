@@ -10,13 +10,16 @@ function toTap(response: Notifications.NotificationResponse): NotificationTap {
 
 export function createNotificationOpenSource(): NotificationOpenSource {
   Notifications.setNotificationHandler({
-    handleNotification: async () => ({
-      shouldShowAlert: false,
-      shouldShowBanner: false,
-      shouldShowList: true,
-      shouldPlaySound: false,
-      shouldSetBadge: false,
-    }),
+    handleNotification: async (notification) => {
+      const local = notification.request.content.data?.paseoLocalNotification === true;
+      return {
+        shouldShowAlert: local,
+        shouldShowBanner: local,
+        shouldShowList: true,
+        shouldPlaySound: local,
+        shouldSetBadge: false,
+      };
+    },
   });
   return {
     subscribe(onTap) {

@@ -2499,6 +2499,31 @@ export const ko: TranslationResources = {
       empty: "플러그인이 파일 패널을 추가하면 여기에 표시됩니다",
     },
     notifications: {
+      android: {
+        title: "Android 백그라운드 연결",
+        duration: "앱을 떠난 후 연결 유지 시간",
+        description:
+          "이 시간 동안 연결과 이벤트 수신을 계속합니다. 앱으로 돌아오면 다음 백그라운드 시간이 초기화됩니다. 알림에서 중지할 수 있습니다.",
+        disabled: "끄기",
+        minutes: "{{count}}분",
+        saved: "백그라운드 시간을 저장했습니다",
+        granted: "시스템 알림 허용됨",
+        permission: "시스템 알림 허용",
+        notificationHint:
+          "연결 중 이벤트 알림을 받습니다. 연결이 끊긴 상태에는 푸시 서비스가 필요합니다.",
+        allow: "허용",
+        test: "테스트 알림 보내기",
+        testBody: "로컬 알림이 작동합니다.",
+        testSent: "알림을 보냈습니다. 알림 창을 확인하세요.",
+        oemHint:
+          "Xiaomi: 배터리 사용을 제한 없음으로 설정하세요. OnePlus / OPPO: 백그라운드 활동을 허용하세요. 알림 채널도 확인하세요. 메뉴 이름은 시스템 버전에 따라 다릅니다.",
+        batteryUnrestricted:
+          "Android 배터리 최적화가 꺼져 있습니다. 제조사 제한은 적용될 수 있습니다.",
+        batteryOptimized:
+          "Android 배터리 최적화가 켜져 있습니다. 제조사의 백그라운드 설정은 별도로 확인하세요.",
+        appSettings: "앱 설정",
+        batterySettings: "배터리 최적화",
+      },
       title: "알림",
       enabled: {
         label: "알림 사용",

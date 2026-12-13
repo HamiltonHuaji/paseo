@@ -2512,6 +2512,31 @@ export const ja: TranslationResources = {
       empty: "プラグインがファイルパネルを追加すると、ここに表示されます",
     },
     notifications: {
+      android: {
+        title: "Android のバックグラウンド接続",
+        duration: "アプリを離れた後の接続時間",
+        description:
+          "この時間内は接続とイベント受信を続けます。アプリに戻ると次回の計時がリセットされます。通知から停止できます。",
+        disabled: "オフ",
+        minutes: "{{count}} 分",
+        saved: "バックグラウンド時間を保存しました",
+        granted: "システム通知は許可されています",
+        permission: "システム通知を許可",
+        notificationHint:
+          "接続中にイベント通知を受信します。切断中の配信にはプッシュサービスが必要です。",
+        allow: "許可",
+        test: "テスト通知を送信",
+        testBody: "ローカル通知が機能しています。",
+        testSent: "通知を送信しました。通知欄を確認してください。",
+        oemHint:
+          "Xiaomi：電池使用を「制限なし」に設定。OnePlus / OPPO：バックグラウンド動作を許可。通知チャンネルも確認してください。メニュー名はシステムにより異なります。",
+        batteryUnrestricted:
+          "Android の電池最適化は無効です。メーカーの制限が適用される場合があります。",
+        batteryOptimized:
+          "Android の電池最適化は有効です。メーカーのバックグラウンド設定は別途確認してください。",
+        appSettings: "アプリ設定",
+        batterySettings: "電池の最適化",
+      },
       title: "通知",
       enabled: {
         label: "通知を有効にする",

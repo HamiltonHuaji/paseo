@@ -13,6 +13,26 @@ EAS profiles: `development`, `production`, and `production-apk` in `packages/app
 
 `development` uses Android `debug`.
 
+## Background connections and notifications
+
+Fork Android can continue a user-opened session after you switch apps. Choose Off,
+15, 30, or 60 minutes in Notifications settings; the default is 60 minutes. Returning
+to the app ends that background period, and the next departure starts a new one.
+The ongoing notification can stop the service. Removing the app's task also stops
+it; it does not restart itself or start at boot.
+
+The deadline belongs to the native service because ordinary React Native timers
+pause with the Activity. A Headless JS task keeps the existing connection owner
+running. The service uses its own wake lock only during startup, so it neither
+holds the CPU awake for the full session nor releases the viewer proxy's lock.
+Screen-off power management can still suspend networking.
+
+Notifications settings exposes system notification and battery settings, a local
+test notification, and Xiaomi / OnePlus guidance. Android's battery-optimization
+status does not describe all manufacturer restrictions. Verify cold-start switching,
+connected switching, screen-off behavior, notification taps, and service expiry on
+the actual phone. Local notification delivery is covered in [notifications.md](notifications.md).
+
 ## Version codes
 
 `packages/app/native-release-version.js` is the single definition of native and F-Droid version-code math. Do not re-derive these numbers anywhere else — a drifted copy produces changelog files that match no published APK, and nothing fails loudly.

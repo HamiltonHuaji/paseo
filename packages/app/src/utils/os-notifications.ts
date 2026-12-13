@@ -2,16 +2,9 @@ import { Asset } from "expo-asset";
 import { getDesktopHost } from "@/desktop/host";
 import { parseNotificationOpenTarget, WEB_NOTIFICATION_CLICK_EVENT } from "@/notification-open";
 import { isNative } from "@/constants/platform";
+import type { OsNotificationPayload, WebNotificationClickDetail } from "./os-notifications.types";
 
-interface OsNotificationPayload {
-  title: string;
-  body?: string;
-  data?: Record<string, unknown>;
-}
-
-export interface WebNotificationClickDetail {
-  data?: Record<string, unknown>;
-}
+export type { WebNotificationClickDetail } from "./os-notifications.types";
 
 interface WebNotificationInstance {
   addEventListener: (type: "click", listener: (event: Event) => void) => void;
@@ -142,7 +135,7 @@ function attachWebClickHandler(
 }
 
 export async function sendOsNotification(payload: OsNotificationPayload): Promise<boolean> {
-  // Mobile/native notifications should be remote push only.
+  // iOS uses remote push; fork Android has a platform-specific local sender.
   if (isNative) {
     return false;
   }

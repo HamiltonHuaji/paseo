@@ -1,4 +1,5 @@
 import { registerViewerProxyTask } from "./src/viewers/proxy-task";
+import { registerBackgroundSessionTask } from "./src/android-background/task";
 // Install runtime polyfills before any other module evaluates. Keep this the first import.
 // oxlint-disable-next-line import/no-unassigned-import -- Polyfills install on import.
 import "./src/polyfills/install-early";
@@ -14,5 +15,6 @@ import { startWatchdog } from "./src/watchdog";
 import { RootApp } from "./src/root-app";
 
 registerViewerProxyTask();
+registerBackgroundSessionTask();
 startWatchdog();
 renderRootComponent(RootApp);

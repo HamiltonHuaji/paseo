@@ -2698,6 +2698,31 @@ export const en = {
       empty: "File panels appear here when a plugin adds one",
     },
     notifications: {
+      android: {
+        title: "Android background connection",
+        duration: "Keep connected after leaving the app",
+        description:
+          "Continue connecting and receiving events for this long. Returning to the app resets the next background period. You can stop it from the notification.",
+        disabled: "Off",
+        minutes: "{{count}} minutes",
+        saved: "Background duration saved",
+        granted: "System notifications allowed",
+        permission: "Allow system notifications",
+        notificationHint:
+          "Receive events while connected. Disconnected delivery requires a push service.",
+        allow: "Allow",
+        test: "Send test notification",
+        testBody: "Local notifications are working.",
+        testSent: "Notification submitted; check the notification shade.",
+        oemHint:
+          "Xiaomi: set app battery use to No restrictions. OnePlus / OPPO: allow background activity. Also check notification channels. Menu names vary by system version.",
+        batteryUnrestricted:
+          "Android battery optimization is disabled; manufacturer restrictions may still apply.",
+        batteryOptimized:
+          "Android battery optimization is enabled. Manufacturer background settings are separate.",
+        appSettings: "App settings",
+        batterySettings: "Battery optimization",
+      },
       title: "Notifications",
       enabled: {
         label: "Enable notifications",

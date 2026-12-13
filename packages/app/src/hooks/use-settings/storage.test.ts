@@ -45,6 +45,23 @@ function makeDeps(
 }
 
 describe("loadAppSettingsFromStorage", () => {
+  it("adds a one-hour Android background default and retains an explicit opt-out", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ theme: "dark", vimKeybindings: true }),
+      }),
+    });
+    const loaded = await loadAppSettingsFromStorage(deps);
+    expect(loaded.androidBackgroundMinutes).toBe(60);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, loaded);
+    await saveAppSettings({ queryClient, deps, updates: { androidBackgroundMinutes: 0 } });
+    const reloaded = await loadAppSettingsFromStorage(deps);
+    expect(reloaded.androidBackgroundMinutes).toBe(0);
+    expect(reloaded.theme).toBe("dark");
+    expect(reloaded.vimKeybindings).toBe(true);
+  });
+
   it.each([APP_SETTINGS_KEY, LEGACY_SETTINGS_KEY])(
     "retains the old fork left rail preference from %s through unrelated saves",
     async (key) => {
