@@ -26,7 +26,7 @@ class PaseoBackgroundSessionModule : Module() {
     Name("PaseoBackgroundSession")
     Events("onStopped")
     OnCreate {
-      BackgroundSessionService.reactContext = appContext.reactContext
+      BackgroundSessionService.reactContext = appContext.runtime.reactContext
       BackgroundSessionService.eventSink = sink
     }
     OnActivityEntersForeground {
