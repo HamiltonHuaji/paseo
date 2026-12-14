@@ -30,6 +30,16 @@ describe("browser new-tab requests", () => {
     });
   });
 
+  it("preserves viewer suffixes and ignores routing overrides from page content", () => {
+    const url = "http://127.0.0.1:23456/view/v2/a%2Fb/index.html?run=1#plot";
+    expect(
+      resolveBrowserNewTabRequest({
+        payload: { sourceBrowserId: "browser-1", url, routingMode: "host" },
+        workspaceLayout: createLayoutWithBrowser("browser-1"),
+      }),
+    ).toEqual({ sourceBrowserId: "browser-1", url });
+  });
+
   it("ignores desktop requests from another workspace", () => {
     const request = resolveBrowserNewTabRequest({
       payload: {

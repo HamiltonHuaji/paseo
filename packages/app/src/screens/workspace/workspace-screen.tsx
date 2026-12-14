@@ -146,7 +146,13 @@ import { useArchiveAgent } from "@/hooks/use-archive-agent";
 import { useWorkspaceArchiveUndoRunning } from "@/workspace/archive-undo";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { removeResidentBrowserWebview } from "@/desktop/browser/resident-webviews";
-import { createWorkspaceBrowser, useBrowserStore } from "@/desktop/browser/store";
+import { canUseWorkspaceBrowser } from "@/desktop/browser/availability";
+import { useViewerLinkMenu } from "@/viewers/link-menu";
+import {
+  createWorkspaceBrowser,
+  useBrowserStore,
+  type BrowserRoutingMode,
+} from "@/desktop/browser/store";
 import { getDesktopHost } from "@/desktop/host";
 import { buildProviderCommand } from "@/utils/provider-command-templates";
 import { generateDraftId } from "@/stores/draft-keys";
@@ -1889,7 +1895,7 @@ function WorkspaceScreenContent({
 
   const handleCreateBrowserTab = useCallback(
     (input?: { paneId?: string }) => {
-      if (!persistenceKey || !getIsElectron()) {
+      if (!persistenceKey || !canUseWorkspaceBrowser()) {
         return;
       }
       const { browserId } = createWorkspaceBrowser();
@@ -1949,18 +1955,19 @@ function WorkspaceScreenContent({
   );
 
   const handleOpenUrlInBrowserTab = useCallback(
-    (url: string) => {
-      if (!persistenceKey || !getIsElectron()) {
+    (url: string, routingMode?: BrowserRoutingMode) => {
+      if (!persistenceKey || !canUseWorkspaceBrowser()) {
         return;
       }
-      const { browserId } = createWorkspaceBrowser({ initialUrl: url });
+      showWorkspace();
+      const { browserId } = createWorkspaceBrowser({ initialUrl: url, routingMode });
       openWorkspaceTabFocused(
         persistenceKey,
         { kind: "browser", browserId },
         FOCUSED_PANE_PLACEMENT,
       );
     },
-    [openWorkspaceTabFocused, persistenceKey],
+    [openWorkspaceTabFocused, persistenceKey, showWorkspace],
   );
 
   useDesktopBrowserNewTabRequests({
@@ -3399,7 +3406,7 @@ function WorkspaceScreenContent({
     () => createTerminalMutation.isPending || pendingTerminalCreateInput !== null,
     [createTerminalMutation.isPending, pendingTerminalCreateInput],
   );
-  const showCreateBrowserTab = getIsElectron();
+  const showCreateBrowserTab = canUseWorkspaceBrowser();
   const newTabLauncher = useMemo<NewTabLauncher>(
     () => ({
       showChanges: isGitCheckout,
@@ -4091,8 +4098,9 @@ function WorkspaceMarkdownLinks({
   children,
   ...fileLinks
 }: AssistantFileLinkResolverProviderProps & { workspace: WorkspaceDescriptor | null | undefined }) {
+  const { showViewerMenu, menu } = useViewerLinkMenu(fileLinks);
   return (
-    <AssistantFileLinkResolverProvider {...fileLinks}>
+    <AssistantFileLinkResolverProvider {...fileLinks} onViewerMenu={showViewerMenu}>
       <ForgeShorthandProvider
         forge={workspace?.forge}
         remoteUrl={workspace?.gitRuntime?.remoteUrl}
@@ -4100,6 +4108,7 @@ function WorkspaceMarkdownLinks({
       >
         {children}
       </ForgeShorthandProvider>
+      {menu}
     </AssistantFileLinkResolverProvider>
   );
 }
@@ -4127,7 +4136,9 @@ function WorkspaceWorkSurfacesSwitcher({
 }) {
   return (
     <>
-      <View style={[styles.container, surface !== null && { display: "none" }]}>{children}</View>
+      <RetainedPanel active={surface === null} style={styles.container}>
+        {children}
+      </RetainedPanel>
       {projectId &&
         (["works", "experiments"] as const).map((name) => {
           if (!opened[name]) return null;
@@ -4170,7 +4181,9 @@ function WorkspaceSessionsSwitcher({
       onOpenWorkspaceFile={onOpenWorkspaceFile}
       toast={toast}
     >
-      <View style={[styles.container, open && { display: "none" }]}>{children}</View>
+      <RetainedPanel active={!open} style={styles.container}>
+        {children}
+      </RetainedPanel>
       {open ? (
         <View style={styles.container}>
           {renderHeader()}

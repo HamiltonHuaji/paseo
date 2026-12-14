@@ -667,9 +667,15 @@ export const zhCN: TranslationResources = {
       },
     },
     browser: {
+      openInApp: "在客户端内打开",
+      openExternal: "在外部浏览器中打开",
+      copyLink: "复制链接地址",
+      openingViewer: "正在打开查看器…",
+      viewerOpened: "已打开查看器",
+      viewerError: "无法打开查看器。{{message}}",
       unavailable: {
-        title: "浏览器仅桌面端可用",
-        subtitle: "在 Electron 中打开此 workspace 以使用内置浏览器。",
+        title: "内置浏览器不可用",
+        subtitle: "请在桌面或移动客户端中打开此工作区。",
       },
       session: "浏览器会话 {{browserId}}",
       controls: {

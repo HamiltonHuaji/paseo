@@ -5,6 +5,7 @@ import {
   createFixedBrowserViewport,
   createBrowserRecord,
   normalizeBrowserIndexState,
+  isAllowedBrowserUrl,
   normalizeBrowserUrl,
   removeBrowserFromIndex,
   resolveBrowserRoutingMode,
@@ -16,6 +17,27 @@ function withRecords(records: ReturnType<typeof createBrowserRecord>[]): Browser
     browsersById: Object.fromEntries(records.map((record) => [record.browserId, record])),
   };
 }
+
+describe("workspace browser navigation", () => {
+  it.each(["http://127.0.0.1:17891/view/a?b#c", "https://example.com/", "about:blank"])(
+    "allows %s",
+    (url) => {
+      expect(isAllowedBrowserUrl(url)).toBe(true);
+    },
+  );
+  it.each([
+    "javascript:alert(1)",
+    "file:///tmp/data",
+    "content://foo",
+    "intent://example",
+    "data:text/plain,test",
+    "about:config",
+    "paseo://h/A/view/x",
+    "http://",
+  ])("rejects %s before loading a WebView", (url) => {
+    expect(isAllowedBrowserUrl(normalizeBrowserUrl(url))).toBe(false);
+  });
+});
 
 describe("normalizeBrowserUrl", () => {
   it("normalizes local development hosts to http by default", () => {

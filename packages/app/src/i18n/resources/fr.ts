@@ -648,9 +648,15 @@ export const fr: TranslationResources = {
       },
     },
     browser: {
+      openInApp: "Ouvrir dans Paseo",
+      openExternal: "Ouvrir dans un navigateur externe",
+      copyLink: "Copier l’adresse du lien",
+      openingViewer: "Ouverture de la visionneuse…",
+      viewerOpened: "Visionneuse ouverte",
+      viewerError: "Impossible d’ouvrir la visionneuse. {{message}}",
       unavailable: {
-        title: "Le navigateur est réservé à l’app de bureau",
-        subtitle: "Ouvrez cet espace de travail dans Electron pour utiliser le navigateur intégré.",
+        title: "Navigateur intégré indisponible",
+        subtitle: "Ouvrez cet espace de travail dans l’application de bureau ou mobile.",
       },
       session: "Session de navigateur {{browserId}}",
       controls: {

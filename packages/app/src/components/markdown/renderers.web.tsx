@@ -1,12 +1,12 @@
 import { Text } from "react-native";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type MouseEvent } from "react";
 import type {
   CodeBlockRendererProps,
   LinkRendererProps,
   MarkdownRenderers,
 } from "react-native-enriched-markdown";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { useFileLink } from "@/assistant-file-links";
+import { useFileLink, useAssistantFileLinkEnvironment } from "@/assistant-file-links";
 import { MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE } from "@/assistant-selection-copy/markup";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { HoverCard, HoverCardTrigger, HoverCardContent } from "@/components/ui/hover-card";
@@ -35,6 +35,18 @@ const LINK_HOVER_STYLE = { textDecoration: "underline" } as const;
 
 function WebLink({ link, anchorProps, children }: LinkRendererProps) {
   const forgeShorthand = useForgeShorthand();
+  const { onViewerMenu } = useAssistantFileLinkEnvironment();
+  const handleContextMenu = useCallback(
+    (event: MouseEvent<HTMLAnchorElement>) => {
+      if (onViewerMenu?.(link.url, event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      anchorProps.onContextMenu?.(event);
+    },
+    [anchorProps, link.url, onViewerMenu],
+  );
   // A forge reference like `#12` carries its web URL so hover, copy and new-tab opens work.
   const forgeUrl = link.sourceType === "text" ? forgeShorthand?.resolve(link.url) : null;
   const { tooltipPath, onHoverIn } = useFileLink(
@@ -66,6 +78,7 @@ function WebLink({ link, anchorProps, children }: LinkRendererProps) {
       {...copyAnchorProps}
       href={forgeUrl ?? anchorProps.href}
       style={anchorStyle}
+      onContextMenu={handleContextMenu}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >

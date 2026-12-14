@@ -1,3 +1,4 @@
+import type { BrowserRoutingMode } from "@/desktop/browser/store";
 import { useOpenViewer } from "@/viewers/use-open-viewer";
 import {
   createContext,
@@ -26,7 +27,8 @@ export interface AssistantFileLinkResolverConfig {
   workspaceRoot?: string;
   relativePathBase?: string;
   onOpenWorkspaceFile?: (target: InlinePathTarget, disposition: OpenFileDisposition) => void;
-  onOpenBrowserUrl?: (url: string) => void;
+  onOpenBrowserUrl?: (url: string, routingMode?: BrowserRoutingMode) => void;
+  onViewerMenu?: (href: string, point?: { pageX: number; pageY: number }) => boolean;
   onOpenViewer?: (target: ViewerDeepLinkTarget) => void;
   toast?: ToastApi | null;
 }
@@ -63,10 +65,14 @@ export function AssistantFileLinkResolverProvider({
   onOpenWorkspaceFile,
   onOpenBrowserUrl,
   onOpenViewer,
+  onViewerMenu,
   toast,
   children,
 }: AssistantFileLinkResolverProviderProps) {
   const openViewer = useOpenViewer(toast);
+  // Chat and file previews override the file resolver inside the workspace.
+  const parent = useAssistantFileLinkEnvironment();
+  const viewerMenu = onViewerMenu ?? parent.onViewerMenu;
   const configRef = useRef<AssistantFileLinkResolverConfig>({
     client,
     serverId,
@@ -75,6 +81,7 @@ export function AssistantFileLinkResolverProvider({
     onOpenWorkspaceFile,
     onOpenBrowserUrl,
     onOpenViewer: onOpenViewer ?? openViewer,
+    onViewerMenu: viewerMenu,
     toast,
   });
   configRef.current = {
@@ -85,6 +92,7 @@ export function AssistantFileLinkResolverProvider({
     onOpenWorkspaceFile,
     onOpenBrowserUrl,
     onOpenViewer: onOpenViewer ?? openViewer,
+    onViewerMenu: viewerMenu,
     toast,
   };
 

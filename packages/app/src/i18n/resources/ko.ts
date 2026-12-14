@@ -643,9 +643,15 @@ export const ko: TranslationResources = {
       },
     },
     browser: {
+      openInApp: "Paseo에서 열기",
+      openExternal: "외부 브라우저에서 열기",
+      copyLink: "링크 주소 복사",
+      openingViewer: "뷰어 여는 중…",
+      viewerOpened: "뷰어를 열었습니다",
+      viewerError: "뷰어를 열 수 없습니다. {{message}}",
       unavailable: {
-        title: "브라우저는 데스크톱 전용입니다",
-        subtitle: "내장 브라우저를 사용하려면 이 워크스페이스를 Electron에서 여세요.",
+        title: "내장 브라우저를 사용할 수 없습니다",
+        subtitle: "데스크톱 또는 모바일 앱에서 이 작업 공간을 여세요.",
       },
       session: "브라우저 세션 {{browserId}}",
       controls: {

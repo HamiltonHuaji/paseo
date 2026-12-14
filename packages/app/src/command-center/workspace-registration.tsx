@@ -25,7 +25,7 @@ import {
   SquareTerminal,
   X,
 } from "lucide-react-native";
-import { getIsElectron } from "@/constants/platform";
+import { canUseWorkspaceBrowser } from "@/desktop/browser/availability";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
 import { useGitActionRunner, useGitActions } from "@/git/use-actions";
@@ -288,7 +288,7 @@ export function useWorkspaceCommandCenterActions(): void {
         shortcuts: resolveWorkspaceShortcuts(overrides),
         capabilities: {
           canSplitPanes: supportsDesktopPaneSplits() && !isCompact,
-          canOpenBrowserTabs: getIsElectron(),
+          canOpenBrowserTabs: canUseWorkspaceBrowser(),
           isGit,
           canPin,
           canShowSetup,

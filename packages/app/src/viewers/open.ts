@@ -1,3 +1,4 @@
+import type { BrowserRoutingMode } from "@/desktop/browser/store/state";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type {
   ViewerConnection,
@@ -18,17 +19,33 @@ export interface ViewerOpenTarget {
 
 export interface ViewerOpenPorts {
   ensureProxy: ((input: ViewerProxyInput) => Promise<{ origin: string }>) | null;
-  openExternalUrl: (url: string) => Promise<void>;
+  openUrl: (url: string, routingMode: BrowserRoutingMode) => void | Promise<void>;
+  /** Only set when the browser has a route into this host's own network. */
+  hostRoutingServerId?: string;
 }
 
 export function resolveDirectViewerUrl(target: ViewerOpenTarget, path: string): string | null {
   const viewer = target.serverInfo?.experimentViewer;
-  // A daemon's loopback (including a desktop-managed daemon on another Host)
-  // is not the browser's loopback. Only the client's proxy may supply that URL.
+  // A browser without host routing can only use a network listener directly.
   if (!viewer || viewer.scope === "loopback") return null;
   if (target.connection?.type !== "directTcp" || !target.directHttpUrl) return null;
   const origin = new URL(target.directHttpUrl);
   origin.port = String(viewer.port);
+  return `${origin.origin}${path}`;
+}
+
+function viewerListenerUrl(
+  viewer: NonNullable<ViewerServerInfo["experimentViewer"]>,
+  path: string,
+) {
+  // The listener is plain HTTP even when the daemon control connection uses TLS.
+  let host = viewer.host.replace(/^\[|\]$/g, "");
+  if (host === "0.0.0.0") host = "127.0.0.1";
+  if (host === "::") host = "::1";
+  if (host.includes(":")) host = `[${host}]`;
+  const origin = new URL(`http://${host}:${viewer.port}`);
+  if (origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash)
+    throw new Error("Invalid viewer listener");
   return `${origin.origin}${path}`;
 }
 
@@ -37,18 +54,23 @@ export async function openViewer(
   path: string,
   ports: ViewerOpenPorts,
 ): Promise<void> {
+  const viewer = target.serverInfo?.experimentViewer;
+  if (viewer && ports.hostRoutingServerId === target.serverId) {
+    await ports.openUrl(viewerListenerUrl(viewer, path), "host");
+    return;
+  }
   if (!target.connection) throw new Error("Connect to this host before opening the viewer");
   if (ports.ensureProxy) {
     if (target.serverInfo?.features?.viewerHttpProxy !== true) {
       throw new Error("Update the host to open viewers");
     }
-    // Always forward when this client supports it, even over direct TCP: the
-    // viewer listener may be loopback-only or inside a remote container.
+    // External browsers, Android and tabs attached to a different host need
+    // this device's origin, even over a direct TCP connection.
     const { origin } = await ports.ensureProxy({
       serverId: target.serverId,
       connection: target.connection,
     });
-    await ports.openExternalUrl(`${origin}${path}`);
+    await ports.openUrl(`${origin}${path}`, "local");
     return;
   }
   const url = resolveDirectViewerUrl(target, path);
@@ -57,5 +79,5 @@ export async function openViewer(
       "Open this viewer from desktop or Android with viewer forwarding, or connect directly to a network-accessible viewer host",
     );
   }
-  await ports.openExternalUrl(url);
+  await ports.openUrl(url, "local");
 }

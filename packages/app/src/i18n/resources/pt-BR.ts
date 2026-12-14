@@ -647,9 +647,15 @@ export const ptBR: TranslationResources = {
       },
     },
     browser: {
+      openInApp: "Abrir no Paseo",
+      openExternal: "Abrir no navegador externo",
+      copyLink: "Copiar endereço do link",
+      openingViewer: "Abrindo visualizador…",
+      viewerOpened: "Visualizador aberto",
+      viewerError: "Não foi possível abrir o visualizador. {{message}}",
       unavailable: {
-        title: "O navegador é exclusivo do desktop",
-        subtitle: "Abra este workspace no Electron para usar o navegador integrado.",
+        title: "Navegador integrado indisponível",
+        subtitle: "Abra este espaço de trabalho no aplicativo para computador ou celular.",
       },
       session: "Sessão do navegador {{browserId}}",
       controls: {

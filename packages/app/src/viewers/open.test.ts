@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   ViewerConnection,
   ViewerProxyInput,
@@ -37,7 +37,7 @@ function createPorts() {
       requested.push(input);
       return { origin: "http://127.0.0.1:23456" };
     },
-    openExternalUrl: async (url) => {
+    openUrl: async (url) => {
       opened.push(url);
     },
   };
@@ -52,6 +52,51 @@ describe("opening a viewer", () => {
       await openViewer(target(connection), path, ports);
       expect(requested).toEqual([{ serverId: "RemoteHost", connection }]);
       expect(opened).toEqual([`http://127.0.0.1:23456${path}`]);
+    },
+  );
+
+  it.each([direct, relay])(
+    "uses the workspace host browser's own listener over $type without starting a viewer proxy",
+    async (route) => {
+      const { ports, requested } = createPorts();
+      const host = target(route);
+      host.serverInfo!.features = { networkTunnel: true };
+      const tabs = vi.fn();
+      await openViewer(host, path, { ...ports, hostRoutingServerId: host.serverId, openUrl: tabs });
+      expect(tabs).toHaveBeenCalledWith(`http://127.0.0.1:19001${path}`, "host");
+      expect(requested).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["0.0.0.0", "127.0.0.1"],
+    ["::", "[::1]"],
+    ["::1", "[::1]"],
+    ["192.168.1.43", "192.168.1.43"],
+  ])("uses the effective host listener on %s, including SSH-only hosts", async (host, address) => {
+    const { ports, requested } = createPorts();
+    const ssh = target(null);
+    ssh.serverInfo!.experimentViewer = { host, port: 18002, scope: "network" };
+    const tabs = vi.fn();
+    await openViewer(ssh, path, { ...ports, hostRoutingServerId: ssh.serverId, openUrl: tabs });
+    expect(tabs).toHaveBeenCalledWith(`http://${address}:18002${path}`, "host");
+    expect(requested).toHaveLength(0);
+  });
+
+  it.each([direct, relay])(
+    "keeps a different host's viewer origin local to the client over $type",
+    async (route) => {
+      const { ports, requested, opened } = createPorts();
+      const tabs = vi.fn();
+      const connection = { ...route, password: "linked-host" };
+      await openViewer(target(connection), path, {
+        ...ports,
+        hostRoutingServerId: "OtherHost",
+        openUrl: tabs,
+      });
+      expect(requested).toEqual([{ serverId: "RemoteHost", connection }]);
+      expect(tabs).toHaveBeenCalledWith(`http://127.0.0.1:23456${path}`, "local");
+      expect(opened).toEqual([]);
     },
   );
 

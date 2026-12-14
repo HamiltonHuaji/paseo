@@ -667,9 +667,15 @@ export const en = {
       },
     },
     browser: {
+      openInApp: "Open in Paseo",
+      openExternal: "Open in external browser",
+      copyLink: "Copy link address",
+      openingViewer: "Opening viewer…",
+      viewerOpened: "Viewer opened",
+      viewerError: "Could not open viewer. {{message}}",
       unavailable: {
-        title: "Browser is desktop-only",
-        subtitle: "Open this workspace in Electron to use the built-in browser.",
+        title: "Built-in browser unavailable",
+        subtitle: "Open this workspace in the desktop or mobile app.",
       },
       session: "Browser session {{browserId}}",
       controls: {

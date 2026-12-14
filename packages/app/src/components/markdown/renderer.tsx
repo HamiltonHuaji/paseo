@@ -12,7 +12,7 @@ import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import type { Theme } from "@/styles/theme";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { density, resolveDensity } from "@/styles/density";
 import { MarkdownMathCopy } from "./math-copy";
 import { MarkdownBlockStack } from "./block-stack";
@@ -145,6 +145,9 @@ const MarkdownPart = memo(function MarkdownPart({
     if (onLinkPress && !actions.canResolveFile(source)) onLinkPress(url);
     else actions.open(source, "preferred");
   });
+  const longPressLink = useStableEvent(({ url }: { url: string }) => {
+    environment.onViewerMenu?.(url);
+  });
   const pressImage = useStableEvent(({ url }: { url: string }) => {
     if (url !== PENDING_MARKDOWN_IMAGE) setImage({ type: "uri", uri: url });
   });
@@ -176,6 +179,9 @@ const MarkdownPart = memo(function MarkdownPart({
                 // JS reveal owns pacing; native fade animation is a separate experiment.
                 streamingAnimation={false}
                 onLinkPress={pressLink}
+                onLinkLongPress={
+                  isNative && !external && environment.onViewerMenu ? longPressLink : undefined
+                }
                 onImagePress={pressImage}
                 renderers={isWeb ? WEB_RENDERERS : undefined}
               />

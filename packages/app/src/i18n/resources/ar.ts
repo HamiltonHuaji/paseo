@@ -641,9 +641,15 @@ export const ar: TranslationResources = {
       },
     },
     browser: {
+      openInApp: "فتح في Paseo",
+      openExternal: "فتح في متصفح خارجي",
+      copyLink: "نسخ عنوان الرابط",
+      openingViewer: "جارٍ فتح العارض…",
+      viewerOpened: "تم فتح العارض",
+      viewerError: "تعذّر فتح العارض. {{message}}",
       unavailable: {
-        title: "المتصفح مخصص لسطح المكتب فقط",
-        subtitle: "افتح مساحة العمل هذه في Electron لاستخدام المتصفح المدمج.",
+        title: "المتصفح المدمج غير متاح",
+        subtitle: "افتح مساحة العمل هذه في تطبيق سطح المكتب أو الهاتف.",
       },
       session: "جلسة المتصفح{{browserId}}",
       controls: {

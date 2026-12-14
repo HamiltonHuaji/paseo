@@ -14,6 +14,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { AssistantFileLinkResolverProvider } from "@/assistant-file-links/provider";
 import { Metrics } from "./metrics";
 import { numericTicks, plotGeometry, nearestPoint } from "./metric-chart-model";
 import { WorksContext, type WorksContextValue } from "./context";
@@ -25,6 +26,7 @@ import { useWorkNavigation } from "@/stores/work-navigation-store";
 import { cardView } from "./components";
 import type { FloatingSurfaceProps } from "@/components/ui/floating";
 
+vi.mock("@/viewers/open-from-host", () => ({ openHostViewer: vi.fn() }));
 vi.mock("expo-router", () => ({ router: { push: vi.fn() } }));
 // Prose rendering is covered separately; keep these browser checks on the containing layout.
 vi.mock("@/components/markdown/renderer", () => ({
@@ -367,7 +369,7 @@ function ConfigurablePreview() {
 }
 
 it("remembers per-card curve choices and can hide them without changing metrics", async () => {
-  await page.viewport(800, 900);
+  await page.viewport(800, 1280);
   await AsyncStorage.removeItem('["works-canvas-display","host","project"]');
   const container = mount(async () => data, true, <ConfigurablePreview />);
   const trigger = page.getByRole("button", { name: "Canvas display for Multimodal training" });
@@ -475,6 +477,30 @@ function DetailFixture({
     />
   );
 }
+
+it("offers the specific work item's viewer without also opening the external browser", async () => {
+  await page.viewport(1000, 900);
+  const open = vi.fn(async () => {});
+  const showMenu = vi.fn(() => true);
+  mount(
+    async () => data,
+    true,
+    <AssistantFileLinkResolverProvider onViewerMenu={showMenu}>
+      <DetailFixture />
+    </AssistantFileLinkResolverProvider>,
+    720,
+    open,
+  );
+  const report = page.getByTestId("work-item-item_2222abcd").getByRole("button", {
+    name: "训练报告 1",
+    exact: true,
+  });
+  await report.click({ button: "right" });
+  expect(showMenu).toHaveBeenCalledWith("paseo://h/host/view/report-0", expect.anything());
+  expect(open).not.toHaveBeenCalled();
+  await report.click();
+  expect(open).toHaveBeenCalledWith("/view/report-0");
+});
 
 it.each([380, 720])("keeps viewers inside their expanded item at %i px", async (width) => {
   await page.viewport(width + 32, 900);

@@ -648,9 +648,15 @@ export const ja: TranslationResources = {
       },
     },
     browser: {
+      openInApp: "Paseo 内で開く",
+      openExternal: "外部ブラウザで開く",
+      copyLink: "リンクのアドレスをコピー",
+      openingViewer: "ビューアを開いています…",
+      viewerOpened: "ビューアを開きました",
+      viewerError: "ビューアを開けませんでした。{{message}}",
       unavailable: {
-        title: "ブラウザはデスクトップ専用です",
-        subtitle: "組み込みブラウザを使用するには、このワークスペースをElectronで開いてください。",
+        title: "内蔵ブラウザを利用できません",
+        subtitle: "デスクトップアプリまたはモバイルアプリでこのワークスペースを開いてください。",
       },
       session: "ブラウザセッション{{browserId}}",
       controls: {

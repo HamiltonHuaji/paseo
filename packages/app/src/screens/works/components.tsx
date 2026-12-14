@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Square, ExternalLink, RefreshCw } from "lucide-react-native";
 import type { WorkCard, WorkView, WorkProgress } from "@getpaseo/protocol/work-objects";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { useViewerMenuTrigger } from "@/viewers/link-menu";
 import { Button } from "@/components/ui/button";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
@@ -291,9 +292,11 @@ function ViewerLink({
   available: boolean;
   unavailable: string | null;
 }) {
-  const { openViewer, connected } = useWorks();
+  const { serverId, openViewer, connected } = useWorks();
   const open = useMutation({ mutationFn: () => openViewer(path) });
   const openLink = useCallback(() => open.mutate(), [open]);
+  const enabled = available && connected && !open.isPending;
+  const menu = useViewerMenuTrigger({ serverId, path }, enabled);
   return (
     <View style={styles.viewerRow}>
       <Button
@@ -302,7 +305,8 @@ function ViewerLink({
         style={styles.link}
         textStyle={styles.linkText}
         leftIcon={ExternalLink}
-        disabled={!available || !connected || open.isPending}
+        {...menu.trigger}
+        disabled={!enabled}
         onPress={openLink}
       >
         {title}

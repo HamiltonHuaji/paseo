@@ -1,21 +1,12 @@
 import { useEffect } from "react";
 import { getDesktopHost, type DesktopBrowserNewTabRequestEvent } from "@/desktop/host";
 import { collectAllTabs, type WorkspaceLayout } from "@/stores/workspace-layout-store";
+import { isAllowedBrowserUrl } from "@/desktop/browser/store/state";
+import { getBrowserRecord, type BrowserRoutingMode } from "@/desktop/browser/store";
 import { getIsElectron } from "@/constants/platform";
 import { useStableEvent } from "@/hooks/use-stable-event";
 
 export type BrowserNewTabRequest = DesktopBrowserNewTabRequestEvent;
-
-function isAllowedBrowserNewTabUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return (
-      parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.href === "about:blank"
-    );
-  } catch {
-    return false;
-  }
-}
 
 function readDesktopBrowserNewTabRequest(payload: unknown): BrowserNewTabRequest | null {
   if (!payload || typeof payload !== "object") {
@@ -25,7 +16,7 @@ function readDesktopBrowserNewTabRequest(payload: unknown): BrowserNewTabRequest
   if (typeof candidate.sourceBrowserId !== "string" || !candidate.sourceBrowserId.trim()) {
     return null;
   }
-  if (typeof candidate.url !== "string" || !isAllowedBrowserNewTabUrl(candidate.url)) {
+  if (typeof candidate.url !== "string" || !isAllowedBrowserUrl(candidate.url)) {
     return null;
   }
   return {
@@ -68,7 +59,7 @@ export function resolveBrowserNewTabRequest(input: {
 export function useDesktopBrowserNewTabRequests(input: {
   enabled: boolean;
   workspaceLayout: WorkspaceLayout | null | undefined;
-  openUrl: (url: string) => void;
+  openUrl: (url: string, routingMode?: BrowserRoutingMode) => void;
 }): void {
   const handleNewTabRequest = useStableEvent((payload: unknown) => {
     const request = resolveBrowserNewTabRequest({
@@ -78,7 +69,7 @@ export function useDesktopBrowserNewTabRequests(input: {
     if (!request) {
       return;
     }
-    input.openUrl(request.url);
+    input.openUrl(request.url, getBrowserRecord(request.sourceBrowserId)?.routingMode);
   });
 
   useEffect(() => {

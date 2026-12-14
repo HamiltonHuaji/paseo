@@ -648,10 +648,15 @@ export const ru: TranslationResources = {
       },
     },
     browser: {
+      openInApp: "Открыть в Paseo",
+      openExternal: "Открыть во внешнем браузере",
+      copyLink: "Копировать адрес ссылки",
+      openingViewer: "Открытие страницы…",
+      viewerOpened: "Страница открыта",
+      viewerError: "Не удалось открыть страницу. {{message}}",
       unavailable: {
-        title: "Встроенный браузер доступен только в настольном приложении",
-        subtitle:
-          "Откройте это рабочее пространство в Electron, чтобы использовать встроенный браузер.",
+        title: "Встроенный браузер недоступен",
+        subtitle: "Откройте это рабочее пространство в настольном или мобильном приложении.",
       },
       session: "Сеанс браузера {{browserId}}",
       controls: {

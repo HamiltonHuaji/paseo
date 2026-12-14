@@ -41,7 +41,9 @@ import {
   useHostRuntimeSnapshot,
   useHosts,
 } from "@/runtime/host-runtime";
-import { canProxyViewers, ensureViewerProxy } from "@/viewers/proxy";
+import { useViewerMenuTrigger } from "@/viewers/link-menu";
+import { canRouteViewerOnHost, openHostViewer } from "@/viewers/open-from-host";
+import { canProxyViewers } from "@/viewers/proxy";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
@@ -1061,14 +1063,17 @@ function ViewerEntry({
   const opening = openState.status === "opening";
   const proxyAvailable = canProxyViewers() && tunnelConnection !== null;
   const canProxy = proxyAvailable && proxySupported;
-  const usable = entry.available && (directUrl !== null || canProxy);
+  const menu = useViewerMenuTrigger({ serverId, path: entry.url }, entry.available && !opening);
+  const external = directUrl !== null || canProxy;
+  const browserOnly = !external && !!menu.show && canRouteViewerOnHost(serverId);
+  const hasDestination = external || browserOnly;
+  const usable = entry.available && hasDestination;
   const onPress = useCallback(() => {
     void (async () => {
       setOpenState({ status: "opening" });
       try {
         if (canProxy && tunnelConnection) {
-          const { origin } = await ensureViewerProxy({ serverId, connection: tunnelConnection });
-          await openExternalUrl(`${origin}${entry.url}`);
+          await openHostViewer(serverId, entry.url);
           setOpenState({ status: "idle" });
           return;
         }
@@ -1083,14 +1088,19 @@ function ViewerEntry({
     })();
   }, [canProxy, directUrl, entry.url, serverId, tunnelConnection]);
   return (
-    <PressHighlight disabled={!usable || opening} onPress={onPress} style={styles.viewerRow}>
+    <PressHighlight
+      {...menu.trigger}
+      disabled={!usable || opening}
+      onPress={browserOnly ? menu.show : onPress}
+      style={styles.viewerRow}
+    >
       <ThemedExternalLink size={14} />
       <Text style={usable ? styles.viewerName : styles.meta}>{entry.name}</Text>
       {opening ? <Text style={styles.meta}>Opening…</Text> : null}
       {!entry.available && entry.unavailableReason ? (
         <Text style={styles.meta}>{entry.unavailableReason}</Text>
       ) : null}
-      {!directUrl && !canProxy ? (
+      {!hasDestination ? (
         <Text style={styles.meta}>
           {proxyAvailable
             ? "Update the host to open viewers"

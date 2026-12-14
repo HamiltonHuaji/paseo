@@ -648,9 +648,15 @@ export const es: TranslationResources = {
       },
     },
     browser: {
+      openInApp: "Abrir en Paseo",
+      openExternal: "Abrir en un navegador externo",
+      copyLink: "Copiar dirección del enlace",
+      openingViewer: "Abriendo el visor…",
+      viewerOpened: "Visor abierto",
+      viewerError: "No se pudo abrir el visor. {{message}}",
       unavailable: {
-        title: "El navegador es solo para escritorio",
-        subtitle: "Abra este espacio de trabajo en Electron para usar el navegador integrado.",
+        title: "Navegador integrado no disponible",
+        subtitle: "Abre este espacio de trabajo en la aplicación de escritorio o móvil.",
       },
       session: "Sesión de navegador{{browserId}}",
       controls: {

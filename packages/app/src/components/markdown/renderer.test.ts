@@ -626,6 +626,18 @@ it("recognizes bare Unicode filenames and preserves inline-code URLs", () => {
   expect(prepared.linkRecognition.inlineCode?.test("https://example.com")).toBe(true);
 });
 
+it("recognizes host-qualified viewer links in prose and inline code only inside the workspace", () => {
+  const url = "paseo://h/Host%20B/view/v2/project%2Fsub/page.html?run=a%2Fb#plot";
+  const source = "查看 " + url + "。或 `" + url + "`";
+  const { linkRecognition } = prepareMarkdownSource(source);
+  expect(("查看 " + url + "。").match(linkRecognition.text)).toEqual([url]);
+  expect(linkRecognition.inlineCode.test(url)).toBe(true);
+  expect("paseo://h/Host/agent/id".match(linkRecognition.text)).toBeNull();
+  const external = prepareMarkdownSource(source, undefined, { external: true });
+  expect(source.match(external.linkRecognition.text)).toBeNull();
+  expect(external.linkRecognition.inlineCode.test(url)).toBe(false);
+});
+
 it("keeps explicit and inline-code links distinct when their URL strings match", () => {
   const url = "/tmp/my%20file.ts";
   const prepared = prepareMarkdownSource(`[open](${url}) and \`${url}\``);
