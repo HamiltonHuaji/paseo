@@ -1,11 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  app,
-  BrowserWindow,
-  ipcMain,
-  session as electronSession,
-  type WebContents,
-} from "electron";
+import { BrowserWindow, ipcMain, session as electronSession, type WebContents } from "electron";
 import log from "electron-log/main";
 import {
   getHostBrowserProxyPartition,
@@ -18,7 +12,6 @@ import {
   type BrowserProxyStatus,
   type BrowserProxyStatusSnapshot,
 } from "./internal/proxy-manager.js";
-import { createOsSocketOwnerVerifier } from "./internal/socket-owner.js";
 import type { BrowserProxyTarget } from "./internal/tunnel-transport.js";
 
 export {
@@ -158,7 +151,6 @@ export function createElectronBrowserProxyController(): {
 
   const manager = createBrowserProxyManager({
     requestTicket: requestTicketFromRenderer,
-    verifySocketOwner: createOsSocketOwnerVerifier({ getAppMetrics: () => app.getAppMetrics() }),
     getSessionForPartition: (partition) => electronSession.fromPartition(partition),
     onStatusChange: broadcastStatus,
     log: {

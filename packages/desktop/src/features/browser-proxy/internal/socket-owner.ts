@@ -1,6 +1,5 @@
 import { execFile as nodeExecFile } from "node:child_process";
 import { readFile as nodeReadFile } from "node:fs/promises";
-import { win32 } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(nodeExecFile);
@@ -15,7 +14,10 @@ export interface SocketOwnerVerifier {
   dispose?: () => void;
 }
 
-type BrowserProcessMetric = Pick<Electron.ProcessMetric, "pid" | "type" | "serviceName">;
+interface WindowsSocketApi {
+  readTcpTable(): Promise<Buffer>;
+  getUserSid(pid: number): Buffer | null;
+}
 
 export interface OsSocketOwnerVerifierDeps {
   platform?: NodeJS.Platform;
@@ -24,9 +26,9 @@ export interface OsSocketOwnerVerifierDeps {
   execFile?: (
     command: string,
     args: string[],
-    options?: { timeout?: number; windowsHide?: boolean; signal?: AbortSignal; maxBuffer?: number },
+    options?: { timeout?: number; windowsHide?: boolean },
   ) => Promise<{ stdout: string }>;
-  getAppMetrics?: () => readonly BrowserProcessMetric[];
+  windows?: WindowsSocketApi;
 }
 
 const LINUX_LOOPBACK_IPV4_HEX = "0100007F";
@@ -108,52 +110,60 @@ interface WindowsLookup {
   reject: (err: unknown) => void;
 }
 
-function windowsBrowserConnections(stdout: string, metrics: readonly BrowserProcessMetric[]) {
-  // Chromium may run the network service in the browser process or a utility process.
-  const pids = new Set([process.pid]);
-  for (const { pid, type, serviceName } of metrics) {
-    if (pid > 0 && type === "Utility" && serviceName === "network.mojom.NetworkService") {
-      pids.add(pid);
-    }
+function windowsUserConnections(
+  table: Buffer,
+  batch: readonly WindowsLookup[],
+  api: WindowsSocketApi,
+): Set<string> {
+  // MIB_TCPTABLE_OWNER_PID has a DWORD count and six DWORDs per IPv4 row.
+  // Addresses and the low 16 bits of each port use network byte order.
+  const rowSize = 24;
+  if (table.length < 4 || table.readUInt32LE(0) * rowSize + 4 > table.length) {
+    throw new Error("Truncated Windows TCP table");
   }
-
+  const requested = new Set(batch.map((lookup) => lookup.key));
   const allowed = new Set<string>();
-  for (const line of stdout.split(/\r?\n/u)) {
-    // Match only the client side of the loopback connection. Headers and state are localized.
-    const row = /^\s*TCP\s+127\.0\.0\.1:(\d+)\s+127\.0\.0\.1:(\d+)\s+\S+\s+(\d+)\s*$/iu.exec(line);
-    if (row && pids.has(Number(row[3]))) allowed.add(`${row[1]}:${row[2]}`);
+  const currentSid = api.getUserSid(process.pid);
+  if (!currentSid) return allowed;
+  const sameUser = new Map<number, boolean>([[process.pid, true]]);
+  const loopback = 0x7f000001;
+  const established = 5; // MIB_TCP_STATE_ESTAB
+  const count = table.readUInt32LE(0);
+  for (let index = 0; index < count; index++) {
+    const start = 4 + index * rowSize;
+    if (
+      table.readUInt32LE(start) !== established ||
+      table.readUInt32BE(start + 4) !== loopback ||
+      table.readUInt32BE(start + 12) !== loopback
+    )
+      continue;
+    const key = `${table.readUInt16BE(start + 8)}:${table.readUInt16BE(start + 16)}`;
+    if (!requested.has(key)) continue;
+    const pid = table.readUInt32LE(start + 20);
+    if (!pid) continue;
+    if (!sameUser.has(pid)) {
+      sameUser.set(pid, api.getUserSid(pid)?.equals(currentSid) ?? false);
+    }
+    if (sameUser.get(pid)) allowed.add(key);
   }
   return allowed;
 }
 
-function createWindowsVerifier(
-  execFile: NonNullable<OsSocketOwnerVerifierDeps["execFile"]>,
-  getAppMetrics: () => readonly BrowserProcessMetric[],
-): SocketOwnerVerifier {
-  const netstat = win32.join(
-    process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows",
-    "System32",
-    "netstat.exe",
-  );
-  const controller = new AbortController();
-  const { signal } = controller;
+function createWindowsVerifier(windows?: WindowsSocketApi): SocketOwnerVerifier {
+  let disposed = false;
   const pending: WindowsLookup[] = [];
   let running = false;
 
   // A single numeric TCP table covers a burst of Chromium connections. Requests arriving
   // after the snapshot starts need a fresh table, even when a port or PID was reused.
   async function flush() {
-    if (signal.aborted) return;
+    if (disposed) return;
     const batch = pending.splice(0);
     try {
-      const { stdout } = await execFile(netstat, ["-no", "-p", "tcp"], {
-        signal,
-        timeout: LOOKUP_TIMEOUT_MS,
-        windowsHide: true,
-        maxBuffer: 16 * 1024 * 1024,
-      });
-      const allowed = windowsBrowserConnections(stdout, getAppMetrics());
-      for (const lookup of batch) lookup.resolve(!signal.aborted && allowed.has(lookup.key));
+      const api = windows ?? (await import("./windows-socket-owner.js"));
+      const table = await api.readTcpTable();
+      const allowed = disposed ? new Set<string>() : windowsUserConnections(table, batch, api);
+      for (const lookup of batch) lookup.resolve(allowed.has(lookup.key));
     } catch (error) {
       for (const lookup of batch) lookup.reject(error);
     } finally {
@@ -163,7 +173,7 @@ function createWindowsVerifier(
   }
 
   const verify: SocketOwnerVerifier = ({ clientPort, serverPort }) => {
-    if (signal.aborted || !isValidPort(clientPort) || !isValidPort(serverPort)) {
+    if (disposed || !isValidPort(clientPort) || !isValidPort(serverPort)) {
       return Promise.resolve(false);
     }
     return new Promise<boolean>((resolve, reject) => {
@@ -176,7 +186,7 @@ function createWindowsVerifier(
   };
 
   verify.dispose = () => {
-    controller.abort();
+    disposed = true;
     for (const lookup of pending.splice(0)) lookup.resolve(false);
   };
   return verify;
@@ -200,7 +210,7 @@ export function createOsSocketOwnerVerifier(
     });
 
   if (platform === "win32") {
-    return createWindowsVerifier(execFile, deps.getAppMetrics ?? (() => []));
+    return createWindowsVerifier(deps.windows);
   }
 
   return async ({ clientPort, serverPort }) => {

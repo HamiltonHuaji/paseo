@@ -1,9 +1,36 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer, type Socket } from "node:net";
 import { describe, expect, test } from "vitest";
 import {
   createOsSocketOwnerVerifier,
   findDarwinLoopbackSocketUid,
   findLinuxLoopbackSocketUid,
 } from "./socket-owner.js";
+
+interface TcpRow {
+  clientPort: number;
+  pid: number;
+  serverPort?: number;
+  clientAddress?: number;
+  serverAddress?: number;
+  state?: number;
+}
+
+function windowsTable(...rows: TcpRow[]): Buffer {
+  const table = Buffer.alloc(4 + rows.length * 24);
+  table.writeUInt32LE(rows.length);
+  for (const [index, row] of rows.entries()) {
+    const start = 4 + index * 24;
+    table.writeUInt32LE(row.state ?? 5, start);
+    table.writeUInt32BE(row.clientAddress ?? 0x7f000001, start + 4);
+    table.writeUInt16BE(row.clientPort, start + 8);
+    table.writeUInt32BE(row.serverAddress ?? 0x7f000001, start + 12);
+    table.writeUInt16BE(row.serverPort ?? 8080, start + 16);
+    table.writeUInt32LE(row.pid, start + 20);
+  }
+  return table;
+}
 
 describe("OS loopback socket owner verification", () => {
   test("parses Linux /proc/net/tcp for matching 127.0.0.1 client->server connection UID", () => {
@@ -54,62 +81,114 @@ describe("OS loopback socket owner verification", () => {
     expect(await failingVerify({ clientPort: 50000, serverPort: 8080 })).toBe(false);
   });
 
-  test("checks concurrent Windows connections against the live Electron network process", async () => {
-    const commands: string[] = [];
-    const networkPid = process.pid + 1;
-    const rendererPid = process.pid + 2;
-    const verify = createOsSocketOwnerVerifier({
-      platform: "win32",
-      getAppMetrics: () => [
-        { pid: networkPid, type: "Utility", serviceName: "network.mojom.NetworkService" },
-        { pid: rendererPid, type: "Tab" },
+  test("admits a real connection from a different process running as this user", async () => {
+    const verify = createOsSocketOwnerVerifier();
+    const listener = createServer();
+    listener.listen(0, "127.0.0.1");
+    await once(listener, "listening");
+    const address = listener.address();
+    if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+
+    const accepted = new Promise<Socket>((resolve) => listener.once("connection", resolve));
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        'require("node:net").connect(Number(process.argv[1]), "127.0.0.1").resume()',
+        String(address.port),
       ],
-      execFile: async (command, args) => {
-        commands.push([command, ...args].join(" "));
-        const stdout = [
-          "  Proto  Local Address          Foreign Address        State           PID",
-          `  TCP    127.0.0.1:8080         127.0.0.1:50001        ESTABLISHED     ${networkPid}`,
-          `  TCP    127.0.0.1:50000        127.0.0.1:8080         ESTABLISHED     ${networkPid}`,
-          `  TCP    127.0.0.1:50001        127.0.0.1:8080         ESTABLISHED     ${rendererPid}`,
-          `  TCP    127.0.0.1:50002        127.0.0.1:8080         ESTABLISHED     ${process.pid + 3}`,
-          `  TCP    127.0.0.1:50003        127.0.0.1:8080         ESTABLISHED     ${process.pid}`,
-          `  TCP    127.0.0.1:50004        127.0.0.1:8081         ESTABLISHED     ${networkPid}`,
-          `  TCP    127.0.0.1:50005        192.0.2.1:8080         ESTABLISHED     ${networkPid}`,
-          `  TCP    127.0.0.1:50006        127.0.0.1:8080         ESTABLISHED     0`,
-        ].join("\r\n");
-        return { stdout };
-      },
-    });
-    const result = await Promise.all(
-      [50000, 50001, 50002, 50003, 50004, 50005, 50006].map((clientPort) =>
-        verify({ clientPort, serverPort: 8080 }),
-      ),
+      { windowsHide: true, stdio: "ignore" },
     );
-    expect(result).toEqual([true, false, false, true, false, false, false]);
-    expect(commands).toHaveLength(1);
-    expect(commands[0]).toMatch(/^[A-Z]:\\.*\\System32\\netstat\.exe -no -p tcp$/i);
+    try {
+      const client = await Promise.race([
+        accepted,
+        once(child, "exit").then(() => {
+          throw new Error("Client exited before connecting");
+        }),
+      ]);
+      try {
+        expect(await verify({ clientPort: client.remotePort!, serverPort: address.port })).toBe(
+          true,
+        );
+      } finally {
+        client.destroy();
+      }
+    } finally {
+      child.kill();
+      listener.close();
+      verify.dispose?.();
+    }
   });
 
-  test("a new connection during an in-flight check gets a fresh table and network process", async () => {
-    const input = { clientPort: 55000, serverPort: 8000 };
+  test("Windows allows any process of this user and denies other or unreadable users", async () => {
+    const sameUser = process.pid + 1;
+    const otherUser = process.pid + 2;
+    const checked: number[] = [];
+    let reads = 0;
+    const verify = createOsSocketOwnerVerifier({
+      platform: "win32",
+      windows: {
+        readTcpTable: async () => {
+          reads++;
+          return windowsTable(
+            { clientPort: 50000, pid: sameUser },
+            { clientPort: 50001, pid: otherUser },
+            { clientPort: 50002, pid: sameUser },
+            { clientPort: 50003, pid: process.pid + 3 },
+            { clientPort: 50004, pid: process.pid },
+            { clientPort: 50005, pid: 0 },
+            { clientPort: 8080, serverPort: 50006, pid: process.pid },
+            { clientPort: 50007, pid: sameUser, serverAddress: 0xc0000201 },
+            { clientPort: 50008, pid: sameUser, clientAddress: 0x7f000002 },
+            { clientPort: 50009, pid: sameUser, state: 11 },
+            { clientPort: 50010, pid: sameUser, serverPort: 9090 },
+            { clientPort: 50011, pid: process.pid + 4 },
+          );
+        },
+        getUserSid: (pid) => {
+          checked.push(pid);
+          if (pid === process.pid || pid === sameUser) return Buffer.from("this account");
+          if (pid === otherUser) return Buffer.from("other account");
+          return null;
+        },
+      },
+    });
+    const results = await Promise.all(
+      Array.from({ length: 11 }, (_, i) => verify({ clientPort: 50000 + i, serverPort: 8080 })),
+    );
+    expect(results).toEqual([
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(reads).toBe(1);
+    expect(checked.filter((pid) => pid === sameUser)).toHaveLength(1);
+    expect(checked).not.toContain(process.pid + 4);
+  });
+
+  test("a reused Windows port and PID need a fresh snapshot and SID even while the first check is running", async () => {
+    const input = { clientPort: 55000, serverPort: 8080 };
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const oldPid = process.pid + 1;
     let snapshot = 0;
     const verify = createOsSocketOwnerVerifier({
       platform: "win32",
-      getAppMetrics: () => [
-        {
-          pid: process.pid + snapshot,
-          type: "Utility",
-          serviceName: "network.mojom.NetworkService",
+      windows: {
+        readTcpTable: async () => {
+          snapshot += 1;
+          started.resolve();
+          await release.promise;
+          return windowsTable({ clientPort: input.clientPort, pid: process.pid + 1 });
         },
-      ],
-      execFile: async () => {
-        snapshot += 1;
-        started.resolve();
-        await release.promise;
-        return { stdout: `TCP 127.0.0.1:55000 127.0.0.1:8000 ESTABLISHED ${oldPid}` };
+        getUserSid: (pid) => Buffer.from(pid === process.pid || snapshot === 1 ? "user1" : "user2"),
       },
     });
     const first = verify(input);
@@ -121,19 +200,23 @@ describe("OS loopback socket owner verification", () => {
   });
 
   test("a failed Windows lookup cannot authorize a connection or poison the next batch", async () => {
-    const input = { clientPort: 55001, serverPort: 8001 };
-    let failOnce = true;
+    const input = { clientPort: 55001, serverPort: 8080 };
+    let snapshot = 0;
     const verify = createOsSocketOwnerVerifier({
       platform: "win32",
-      execFile: async () => {
-        if (failOnce) {
-          failOnce = false;
-          throw new Error("lookup timed out");
-        }
-        return { stdout: `TCP 127.0.0.1:55001 127.0.0.1:8001 ESTABLISHED ${process.pid}` };
+      windows: {
+        readTcpTable: async () => {
+          snapshot++;
+          if (snapshot === 1) throw new Error("lookup failed");
+          const table = windowsTable({ clientPort: input.clientPort, pid: process.pid + 1 });
+          return snapshot === 2 ? table.subarray(0, table.length - 1) : table;
+        },
+        getUserSid: () => (snapshot === 3 ? null : Buffer.from("same")),
       },
     });
-    await expect(verify(input)).rejects.toThrow("lookup timed out");
+    await expect(verify(input)).rejects.toThrow("lookup failed");
+    await expect(verify(input)).rejects.toThrow(/TCP table/i);
+    expect(await verify(input)).toBe(false);
     expect(await verify(input)).toBe(true);
     const pending = verify(input);
     verify.dispose?.();

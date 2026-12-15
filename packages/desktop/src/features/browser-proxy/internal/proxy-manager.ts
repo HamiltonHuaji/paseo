@@ -313,7 +313,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
         serverPort: entry.socksPort,
       });
     } catch (error) {
-      // An execFile error can include the whole TCP table. Only log its OS code.
+      // Keep process and connection details out of the diagnostic report.
       if (!entry.disposed) {
         deps.log?.warn("[browser-proxy] local socket owner lookup failed", {
           serverId: entry.serverId,
