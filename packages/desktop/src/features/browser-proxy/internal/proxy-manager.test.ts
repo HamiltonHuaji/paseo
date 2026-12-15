@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   decodeNetworkTunnelFrame,
   encodeNetworkTunnelFrame,
+  NetworkTunnelCloseReason,
   type DecodedNetworkTunnelFrame,
   type NetworkTunnelFrame,
 } from "@getpaseo/protocol/network-tunnel";
@@ -43,7 +44,7 @@ function createFakeSession(resolveProxyResult?: (url: string, proxyRules: string
   return sessionObj;
 }
 
-function createEchoTunnelWire() {
+function createEchoTunnelWire(rejectOpen?: NetworkTunnelCloseReason) {
   const binaryListeners = new Set<(bytes: Uint8Array) => void>();
   const closeListeners = new Set<(error?: Error) => void>();
   const openedTargets: Array<{ host: string; port: number }> = [];
@@ -66,6 +67,15 @@ function createEchoTunnelWire() {
       if (frame.type === "open") {
         openedTargets.push({ host: frame.host, port: frame.port });
         queueMicrotask(() => {
+          if (rejectOpen !== undefined) {
+            emit({
+              type: "close",
+              streamId: frame.streamId,
+              reason: rejectOpen,
+              message: "sensitive upstream error",
+            });
+            return;
+          }
           emit({ type: "opened", streamId: frame.streamId, initialWindowBytes: 512 * 1024 });
         });
       } else if (frame.type === "data") {
@@ -287,41 +297,110 @@ describe("BrowserProxyManager", () => {
     expect(statuses.some((s) => s.status === "reconnecting")).toBe(true);
   });
 
-  test("rejects SOCKS5 connections from unauthorized OS socket owners before handshake", async () => {
-    const wire = createEchoTunnelWire();
-    const session = createFakeSession();
+  test("passes both a public hostname and a loopback Viewer to the daemon through the OS-verified listener", async () => {
+    const echo = createEchoTunnelWire();
     const manager = createBrowserProxyManager({
-      verifySocketOwner: async () => false,
-      requestTicket: async () => "ticket-1",
-      openTunnelWire: async () => wire.wire,
-      getSessionForPartition: () => session,
+      requestTicket: async () => "ticket",
+      openTunnelWire: async () => echo.wire,
+      getSessionForPartition: () => createFakeSession(),
     });
     managers.push(manager);
-
     const ready = await manager.ensureHostProxy({
-      serverId: "remote-owner-check",
+      serverId: "remote",
+      target: { type: "directTcp", endpoint: "192.0.2.1:6767" },
+    });
+    const port = ready.socksPort!;
+    const targets = [
+      { host: "example.com", port: 443 },
+      { host: "127.0.0.1", port: 5678 },
+    ];
+    for (const target of targets) {
+      const response = await socks5ConnectAndExchange(port, target.host, target.port, "browser");
+      expect(response).toBe("ECHO:browser");
+    }
+    expect(echo.openedTargets).toEqual(targets);
+  });
+
+  test.each(["foreign owner", "inspection error"])(
+    "rejects connections before the SOCKS handshake on %s",
+    async (failure) => {
+      const wire = createEchoTunnelWire();
+      const session = createFakeSession();
+      const warnings: string[] = [];
+      const manager = createBrowserProxyManager({
+        verifySocketOwner: async () => {
+          if (failure === "inspection error") throw new Error("sensitive system output");
+          return false;
+        },
+        log: { warn: (message) => warnings.push(message) },
+        requestTicket: async () => "ticket-1",
+        openTunnelWire: async () => wire.wire,
+        getSessionForPartition: () => session,
+      });
+      managers.push(manager);
+
+      const ready = await manager.ensureHostProxy({
+        serverId: "remote-owner-check",
+        target: { type: "directTcp", endpoint: "10.0.0.9:6767" },
+      });
+
+      const outcome = await new Promise<"closed_without_data" | "received_data">((resolve) => {
+        const socket = net.createConnection({ host: "127.0.0.1", port: ready.socksPort! });
+        let sawData = false;
+        socket.on("data", () => {
+          sawData = true;
+        });
+        socket.once("connect", () => {
+          socket.write(Buffer.from([0x05, 0x01, 0x00]));
+        });
+        socket.once("close", () => {
+          resolve(sawData ? "received_data" : "closed_without_data");
+        });
+        socket.once("error", () => {
+          // ECONNRESET after server destroys socket is expected
+        });
+      });
+
+      expect(outcome).toBe("closed_without_data");
+      expect(wire.openedTargets).toEqual([]);
+      expect(warnings).toEqual([
+        failure === "inspection error"
+          ? "[browser-proxy] local socket owner lookup failed"
+          : "[browser-proxy] rejected unauthorized local SOCKS5 connection",
+      ]);
+    },
+  );
+
+  test("records daemon target failures separately from local owner checks without logging the raw error", async () => {
+    const wire = createEchoTunnelWire(NetworkTunnelCloseReason.ConnectRefused);
+    const warnings: unknown[] = [];
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      requestTicket: async () => "ticket",
+      openTunnelWire: async () => wire.wire,
+      getSessionForPartition: () => createFakeSession(),
+      log: { warn: (message, details) => warnings.push({ message, details }) },
+    });
+    managers.push(manager);
+    const ready = await manager.ensureHostProxy({
+      serverId: "remote-refused",
       target: { type: "directTcp", endpoint: "10.0.0.9:6767" },
     });
-
-    const outcome = await new Promise<"closed_without_data" | "received_data">((resolve) => {
-      const socket = net.createConnection({ host: "127.0.0.1", port: ready.socksPort! });
-      let sawData = false;
-      socket.on("data", () => {
-        sawData = true;
-      });
-      socket.once("connect", () => {
-        socket.write(Buffer.from([0x05, 0x01, 0x00]));
-      });
-      socket.once("close", () => {
-        resolve(sawData ? "received_data" : "closed_without_data");
-      });
-      socket.once("error", () => {
-        // ECONNRESET after server destroys socket is expected
-      });
-    });
-
-    expect(outcome).toBe("closed_without_data");
-    expect(wire.openedTargets).toEqual([]);
+    await expect(
+      socks5ConnectAndExchange(ready.socksPort!, "localhost", 4321, "payload"),
+    ).rejects.toThrow("SOCKS5 CONNECT failed with code 5");
+    expect(warnings).toEqual([
+      {
+        message: "[browser-proxy] failed to open tunnel stream",
+        details: {
+          serverId: "remote-refused",
+          host: "localhost",
+          port: 4321,
+          reason: "ConnectRefused",
+        },
+      },
+    ]);
+    expect(manager.getHostProxyStatus("remote-refused")?.status).toBe("ready");
   });
 
   test("fails closed when session.resolveProxy does not confirm the SOCKS5 proxy for loopback", async () => {

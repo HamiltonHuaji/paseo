@@ -1,9 +1,6 @@
-import {
-  execFile as nodeExecFile,
-  spawn as nodeSpawn,
-  type ChildProcessWithoutNullStreams,
-} from "node:child_process";
+import { execFile as nodeExecFile } from "node:child_process";
 import { readFile as nodeReadFile } from "node:fs/promises";
+import { win32 } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(nodeExecFile);
@@ -18,10 +15,7 @@ export interface SocketOwnerVerifier {
   dispose?: () => void;
 }
 
-export interface WindowsSocketOwnerWorker {
-  lookup: (input: SocketOwnerCheckInput) => Promise<boolean>;
-  dispose: () => void;
-}
+type BrowserProcessMetric = Pick<Electron.ProcessMetric, "pid" | "type" | "serviceName">;
 
 export interface OsSocketOwnerVerifierDeps {
   platform?: NodeJS.Platform;
@@ -30,42 +24,14 @@ export interface OsSocketOwnerVerifierDeps {
   execFile?: (
     command: string,
     args: string[],
-    options?: { timeout?: number; windowsHide?: boolean },
+    options?: { timeout?: number; windowsHide?: boolean; signal?: AbortSignal; maxBuffer?: number },
   ) => Promise<{ stdout: string }>;
-  createWindowsWorker?: () => WindowsSocketOwnerWorker;
+  getAppMetrics?: () => readonly BrowserProcessMetric[];
 }
 
 const LINUX_LOOPBACK_IPV4_HEX = "0100007F";
 const LINUX_LOOPBACK_IPV4_MAPPED_IPV6_HEX = "0000000000000000FFFF00000100007F";
 const LOOKUP_TIMEOUT_MS = 3_000;
-const WINDOWS_WORKER_SCRIPT = [
-  "$selfSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value;",
-  "$cache = @{};",
-  "while (($line = [Console]::In.ReadLine()) -ne $null) {",
-  "  $parts = $line.Trim().Split(' ');",
-  "  if ($parts.Length -ne 2) { [Console]::Out.WriteLine('0'); continue }",
-  "  $cp = [int]$parts[0]; $sp = [int]$parts[1];",
-  "  $conn = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $cp -RemoteAddress 127.0.0.1 -RemotePort $sp -ErrorAction SilentlyContinue | Select-Object -First 1;",
-  "  if (-not $conn) { [Console]::Out.WriteLine('0'); continue }",
-  "  $pidKey = [int]$conn.OwningProcess;",
-  "  $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();",
-  "  $entry = $cache[$pidKey];",
-  "  if ($entry -and ($now - $entry.ts) -lt 10000) {",
-  "    [Console]::Out.WriteLine($(if ($entry.ok) { '1' } else { '0' }));",
-  "    continue",
-  "  }",
-  "  $ok = $false;",
-  "  try {",
-  '    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$pidKey" -ErrorAction SilentlyContinue;',
-  "    if ($proc) {",
-  "      $sid = (Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid).Sid;",
-  "      $ok = ($sid -eq $selfSid);",
-  "    }",
-  "  } catch { $ok = $false }",
-  "  $cache[$pidKey] = @{ ok = $ok; ts = $now };",
-  "  [Console]::Out.WriteLine($(if ($ok) { '1' } else { '0' }));",
-  "}",
-].join(" ");
 
 function formatHexPort(port: number): string {
   return port.toString(16).toUpperCase().padStart(4, "0");
@@ -136,141 +102,84 @@ export function findDarwinLoopbackSocketUid(
   return null;
 }
 
-export function parseWindowsLoopbackSocketOwner(output: string): string | null {
-  const sid = output.trim();
-  return /^S-1-\d+(?:-\d+)+$/u.test(sid) ? sid : null;
+interface WindowsLookup {
+  key: string;
+  resolve: (allowed: boolean) => void;
+  reject: (err: unknown) => void;
 }
 
-/**
- * Keeps a single warm PowerShell worker on Windows so parallel browser
- * connections do not each pay PowerShell startup + NetTCPIP/WMI cold boot.
- * Serializes line-delimited `<clientPort> <serverPort>` lookups and resets
- * cleanly on timeout or process exit.
- */
-function createPersistentWindowsPowerShellWorker(): WindowsSocketOwnerWorker {
-  let child: ChildProcessWithoutNullStreams | null = null;
-  let stdoutBuffer = "";
-  let disposed = false;
-
-  interface QueuedLookup {
-    input: SocketOwnerCheckInput;
-    resolve: (allowed: boolean) => void;
-    timer: ReturnType<typeof setTimeout> | null;
+function windowsBrowserConnections(stdout: string, metrics: readonly BrowserProcessMetric[]) {
+  // Chromium may run the network service in the browser process or a utility process.
+  const pids = new Set([process.pid]);
+  for (const { pid, type, serviceName } of metrics) {
+    if (pid > 0 && type === "Utility" && serviceName === "network.mojom.NetworkService") {
+      pids.add(pid);
+    }
   }
 
-  let active: QueuedLookup | null = null;
-  const queue: QueuedLookup[] = [];
+  const allowed = new Set<string>();
+  for (const line of stdout.split(/\r?\n/u)) {
+    // Match only the client side of the loopback connection. Headers and state are localized.
+    const row = /^\s*TCP\s+127\.0\.0\.1:(\d+)\s+127\.0\.0\.1:(\d+)\s+\S+\s+(\d+)\s*$/iu.exec(line);
+    if (row && pids.has(Number(row[3]))) allowed.add(`${row[1]}:${row[2]}`);
+  }
+  return allowed;
+}
 
-  const failActiveAndReset = () => {
-    const current = active;
-    active = null;
-    if (current) {
-      if (current.timer) clearTimeout(current.timer);
-      current.resolve(false);
-    }
-    const oldChild = child;
-    child = null;
-    stdoutBuffer = "";
-    if (oldChild && !oldChild.killed) {
-      try {
-        oldChild.kill();
-      } catch {
-        // ignore
-      }
-    }
-    if (!disposed) {
-      pumpQueue();
-    }
-  };
+function createWindowsVerifier(
+  execFile: NonNullable<OsSocketOwnerVerifierDeps["execFile"]>,
+  getAppMetrics: () => readonly BrowserProcessMetric[],
+): SocketOwnerVerifier {
+  const netstat = win32.join(
+    process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows",
+    "System32",
+    "netstat.exe",
+  );
+  const controller = new AbortController();
+  const { signal } = controller;
+  const pending: WindowsLookup[] = [];
+  let running = false;
 
-  const ensureChild = (): ChildProcessWithoutNullStreams | null => {
-    if (disposed) return null;
-    if (child && !child.killed && child.exitCode === null) {
-      return child;
-    }
-    const proc = nodeSpawn(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_WORKER_SCRIPT],
-      {
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-      },
-    );
-    child = proc;
-    stdoutBuffer = "";
-
-    proc.stdin.on("error", () => {
-      if (child === proc) failActiveAndReset();
-    });
-    proc.stdout.on("data", (chunk: Buffer | string) => {
-      if (child !== proc) return;
-      stdoutBuffer += chunk.toString();
-      let newlineIndex = stdoutBuffer.indexOf("\n");
-      while (newlineIndex >= 0) {
-        const line = stdoutBuffer.slice(0, newlineIndex).trim();
-        stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
-        const current = active;
-        active = null;
-        if (current) {
-          if (current.timer) clearTimeout(current.timer);
-          current.resolve(line === "1");
-        }
-        pumpQueue();
-        newlineIndex = stdoutBuffer.indexOf("\n");
-      }
-    });
-    proc.on("error", () => {
-      if (child === proc) failActiveAndReset();
-    });
-    proc.on("exit", () => {
-      if (child === proc) failActiveAndReset();
-    });
-    return proc;
-  };
-
-  const pumpQueue = () => {
-    if (disposed || active || queue.length === 0) return;
-    const next = queue.shift()!;
-    const proc = ensureChild();
-    if (!proc) {
-      next.resolve(false);
-      return;
-    }
-    active = next;
-    next.timer = setTimeout(() => {
-      if (active === next) {
-        failActiveAndReset();
-      }
-    }, LOOKUP_TIMEOUT_MS);
-    next.timer.unref?.();
-
+  // A single numeric TCP table covers a burst of Chromium connections. Requests arriving
+  // after the snapshot starts need a fresh table, even when a port or PID was reused.
+  async function flush() {
+    if (signal.aborted) return;
+    const batch = pending.splice(0);
     try {
-      proc.stdin.write(`${next.input.clientPort} ${next.input.serverPort}\n`);
-    } catch {
-      failActiveAndReset();
+      const { stdout } = await execFile(netstat, ["-no", "-p", "tcp"], {
+        signal,
+        timeout: LOOKUP_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      const allowed = windowsBrowserConnections(stdout, getAppMetrics());
+      for (const lookup of batch) lookup.resolve(!signal.aborted && allowed.has(lookup.key));
+    } catch (error) {
+      for (const lookup of batch) lookup.reject(error);
+    } finally {
+      running = pending.length > 0;
+      if (running) setImmediate(flush);
     }
+  }
+
+  const verify: SocketOwnerVerifier = ({ clientPort, serverPort }) => {
+    if (signal.aborted || !isValidPort(clientPort) || !isValidPort(serverPort)) {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve, reject) => {
+      pending.push({ key: `${clientPort}:${serverPort}`, resolve, reject });
+      if (!running) {
+        running = true;
+        setImmediate(flush);
+      }
+    });
   };
 
-  return {
-    lookup: (input) =>
-      new Promise<boolean>((resolve) => {
-        if (disposed) {
-          resolve(false);
-          return;
-        }
-        queue.push({ input, resolve, timer: null });
-        pumpQueue();
-      }),
-    dispose: () => {
-      if (disposed) return;
-      disposed = true;
-      for (const queued of queue.splice(0)) {
-        if (queued.timer) clearTimeout(queued.timer);
-        queued.resolve(false);
-      }
-      failActiveAndReset();
-    },
+  verify.dispose = () => {
+    controller.abort();
+    for (const lookup of pending.splice(0)) lookup.resolve(false);
   };
+  return verify;
 }
 
 export function createOsSocketOwnerVerifier(
@@ -285,24 +194,16 @@ export function createOsSocketOwnerVerifier(
     (async (command, args, options) => {
       const result = await execFileAsync(command, args, {
         encoding: "utf8",
-        timeout: options?.timeout ?? LOOKUP_TIMEOUT_MS,
-        windowsHide: options?.windowsHide ?? true,
+        ...options,
       });
       return { stdout: result.stdout };
     });
 
-  let windowsWorker: WindowsSocketOwnerWorker | null = null;
-  const getWindowsWorker = (): WindowsSocketOwnerWorker => {
-    if (!windowsWorker) {
-      windowsWorker = (deps.createWindowsWorker ?? createPersistentWindowsPowerShellWorker)();
-    }
-    return windowsWorker;
-  };
+  if (platform === "win32") {
+    return createWindowsVerifier(execFile, deps.getAppMetrics ?? (() => []));
+  }
 
-  const verify: SocketOwnerVerifier = async ({
-    clientPort,
-    serverPort,
-  }: SocketOwnerCheckInput): Promise<boolean> => {
+  return async ({ clientPort, serverPort }) => {
     if (!isValidPort(clientPort) || !isValidPort(serverPort)) {
       return false;
     }
@@ -340,21 +241,6 @@ export function createOsSocketOwnerVerifier(
       }
     }
 
-    if (platform === "win32") {
-      try {
-        return await getWindowsWorker().lookup({ clientPort, serverPort });
-      } catch {
-        return false;
-      }
-    }
-
     return false;
   };
-
-  verify.dispose = () => {
-    windowsWorker?.dispose();
-    windowsWorker = null;
-  };
-
-  return verify;
 }

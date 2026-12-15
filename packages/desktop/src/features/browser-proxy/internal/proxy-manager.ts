@@ -1,4 +1,5 @@
 import net, { type AddressInfo, type Server, type Socket } from "node:net";
+import { NetworkTunnelCloseReason } from "@getpaseo/protocol/network-tunnel";
 import { getHostBrowserProxyPartition, isHostBrowserProxyPartition } from "./partition.js";
 import { createOsSocketOwnerVerifier, type SocketOwnerVerifier } from "./socket-owner.js";
 import {
@@ -292,6 +293,51 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     }
   }
 
+  async function isAuthorizedBrowserSocket(
+    entry: HostProxyEntry,
+    socket: Socket,
+  ): Promise<boolean> {
+    if (entry.disposed || entry.socksPort === null) {
+      return false;
+    }
+
+    const clientPort = socket.remotePort;
+    if (!isLoopbackRemoteAddress(socket.remoteAddress) || !clientPort) {
+      return false;
+    }
+
+    let ownerAllowed: boolean;
+    try {
+      ownerAllowed = await verifySocketOwner({
+        clientPort,
+        serverPort: entry.socksPort,
+      });
+    } catch (error) {
+      // An execFile error can include the whole TCP table. Only log its OS code.
+      if (!entry.disposed) {
+        deps.log?.warn("[browser-proxy] local socket owner lookup failed", {
+          serverId: entry.serverId,
+          code: error instanceof Error && "code" in error ? error.code : undefined,
+        });
+      }
+      return false;
+    }
+
+    if (socket.destroyed || entry.disposed) {
+      return false;
+    }
+    if (!ownerAllowed) {
+      deps.log?.warn("[browser-proxy] rejected unauthorized local SOCKS5 connection", {
+        serverId: entry.serverId,
+        remoteAddress: socket.remoteAddress,
+        clientPort,
+      });
+      return false;
+    }
+
+    return true;
+  }
+
   async function handleAcceptedSocksSocket(entry: HostProxyEntry, socket: Socket): Promise<void> {
     socket.pause();
     entry.activeSockets.add(socket);
@@ -302,37 +348,10 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
       // Handled by stream/close cleanup.
     });
 
-    if (entry.disposed || entry.socksPort === null) {
+    if (!(await isAuthorizedBrowserSocket(entry, socket))) {
       socket.destroy();
       return;
     }
-
-    const clientPort = socket.remotePort;
-    if (!isLoopbackRemoteAddress(socket.remoteAddress) || !clientPort) {
-      socket.destroy();
-      return;
-    }
-
-    let ownerAllowed = false;
-    try {
-      ownerAllowed = await verifySocketOwner({
-        clientPort,
-        serverPort: entry.socksPort,
-      });
-    } catch {
-      ownerAllowed = false;
-    }
-
-    if (!ownerAllowed || socket.destroyed || entry.disposed) {
-      deps.log?.warn("[browser-proxy] rejected unauthorized local SOCKS5 connection", {
-        serverId: entry.serverId,
-        remoteAddress: socket.remoteAddress,
-        clientPort,
-      });
-      socket.destroy();
-      return;
-    }
-
     socket.resume();
 
     let request: { host: string; port: number; leftover: Buffer };
@@ -351,6 +370,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     try {
       mux = await ensureTunnelConnected(entry);
     } catch {
+      deps.log?.warn("[browser-proxy] host tunnel unavailable", { serverId: entry.serverId });
       writeSocks5Reply(socket, Socks5ReplyCode.NetworkUnreachable);
       socket.end();
       return;
@@ -367,6 +387,12 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     });
 
     if (!result.ok) {
+      deps.log?.warn("[browser-proxy] failed to open tunnel stream", {
+        serverId: entry.serverId,
+        host: net.isIP(request.host) || /^[\w.-]+$/u.test(request.host) ? request.host : undefined,
+        port: request.port,
+        reason: NetworkTunnelCloseReason[result.reason],
+      });
       writeSocks5Reply(socket, socks5ReplyForTunnelCloseReason(result.reason));
       socket.end();
     }
