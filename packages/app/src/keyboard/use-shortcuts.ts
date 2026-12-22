@@ -9,10 +9,15 @@ import { hasActiveOverlay } from "./internal/overlay-dispatch";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { usePathname, useRouter } from "expo-router";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+import { usePanelStore } from "@/stores/panel-store";
+import type { BossKeyTarget } from "@/hooks/use-settings/storage";
+import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
 import {
   type ChordState,
+  UNASSIGNED_COMBO,
   buildEffectiveBindings,
   getWorkspaceIndexJumpModifierKey,
 } from "@/keyboard/keyboard-shortcuts";
@@ -36,6 +41,7 @@ import {
 
 export function useKeyboardShortcuts({
   enabled,
+  bossKeyTarget,
   isMobile,
   isWorkspaceFocusModeEnabled,
   toggleAgentList,
@@ -44,6 +50,7 @@ export function useKeyboardShortcuts({
   cycleTheme,
 }: {
   enabled: boolean;
+  bossKeyTarget: BossKeyTarget | null;
   isMobile: boolean;
   isWorkspaceFocusModeEnabled: boolean;
   toggleAgentList: () => void;
@@ -56,7 +63,12 @@ export function useKeyboardShortcuts({
   const router = useRouter();
   const resetModifiers = useKeyboardShortcutsStore((s) => s.resetModifiers);
   const { overrides } = useKeyboardShortcutOverrides();
-  const bindings = useMemo(() => buildEffectiveBindings(overrides), [overrides]);
+  const hasBossKeyTarget = bossKeyTarget !== null;
+  const bindings = useMemo(() => {
+    // Leave the key (including any chord prefix) to other bindings until a session is marked.
+    const active = hasBossKeyTarget ? overrides : { ...overrides, "boss-key": UNASSIGNED_COMBO };
+    return buildEffectiveBindings(active);
+  }, [overrides, hasBossKeyTarget]);
   const isMac = getShortcutOs() === "mac";
   const openProjectPickerAction = useOpenAddProject();
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
@@ -112,6 +124,19 @@ export function useKeyboardShortcuts({
     "cycle-theme": cycleTheme,
   };
 
+  function activateBossKey(): boolean {
+    if (!bossKeyTarget) return false;
+    const shortcuts = useKeyboardShortcutsStore.getState();
+    clearCommandCenterFocusRestoreElement();
+    if (shortcuts.commandCenterOpen) shortcuts.setCommandCenterOpen(false);
+    if (shortcuts.shortcutsDialogOpen) shortcuts.setShortcutsDialogOpen(false);
+    const panels = usePanelStore.getState();
+    panels.showMobileAgent();
+    if (!isMobile && !panels.desktop.focusModeEnabled) panels.toggleFocusMode();
+    navigateToAgent({ ...bossKeyTarget, pin: true, asTab: true, placement: { mode: "main" } });
+    return true;
+  }
+
   const performShortcutAction = (
     action: ShortcutAction,
     captureFocusRestore: () => void,
@@ -119,6 +144,8 @@ export function useKeyboardShortcuts({
     switch (action.kind) {
       case "none":
         return false;
+      case "boss-key":
+        return activateBossKey();
       case "dispatch":
         return keyboardActionDispatcher.dispatch(action.action);
       case "navigate-workspace":

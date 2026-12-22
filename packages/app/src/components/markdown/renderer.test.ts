@@ -1,3 +1,4 @@
+import { splitVisualizations } from "@/visualize/reference";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import katex, { renderToString as renderMathToString } from "katex";
@@ -1304,3 +1305,50 @@ it.each([
     }
   },
 );
+
+describe("assistant visualizations", () => {
+  const reference =
+    '\ue200visualize\ue202{"path":"/a b/demo.html","title":"Map","mode":"wide"}\ue201';
+
+  it("preserves adjacent Markdown and distinct occurrences, even when paths repeat", () => {
+    expect(
+      splitVisualizations("Before\r\n" + reference + "\n" + reference + "\nAfter", false),
+    ).toEqual([
+      { kind: "markdown", text: "Before\r\n", offset: 0 },
+      { kind: "visualization", path: "/a b/demo.html", title: "Map", wide: true, index: 0 },
+      { kind: "visualization", path: "/a b/demo.html", title: "Map", wide: true, index: 1 },
+      { kind: "markdown", text: "After", offset: 10 + reference.length * 2 },
+    ]);
+  });
+  it("does not execute examples, inline mentions, quoted output or invalid paths", () => {
+    for (const text of [
+      "```text\n" + reference + "\n```",
+      "    " + reference,
+      "> " + reference,
+      "example " + reference,
+      "`test\n" + reference + "\nend`",
+      ...[
+        "https://example.org/index.html",
+        "file:///a.html",
+        "../a.html",
+        "/a.txt",
+        "//server/a.html",
+        "/../a.html",
+      ].map((path) => reference.replace("/a b/demo.html", path)),
+      reference.replace('{"path"', "{path"),
+    ])
+      expect(splitVisualizations(text, false)).toBeNull();
+    expect(
+      splitVisualizations(reference.replace("/a b/demo.html", "C:/dir/demo.html"), false)?.[0]
+        ?.kind,
+    ).toBe("visualization");
+  });
+  it("hides an incomplete streaming marker but keeps malformed completed output readable", () => {
+    const partial = reference.slice(0, -4);
+    expect(splitVisualizations("Text\n" + partial, true)).toEqual([
+      { kind: "markdown", text: "Text\n", offset: 0 },
+    ]);
+    expect(splitVisualizations(partial, false)).toBeNull();
+    expect(splitVisualizations(reference + "\n\n" + partial, true)).toHaveLength(1);
+  });
+});

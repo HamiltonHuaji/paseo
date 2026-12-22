@@ -125,6 +125,8 @@ export type WorkspaceTabPlacement =
   | { mode: "prefer"; paneId: string }
   /** The user is working in the focused pane, whichever one that is. */
   | { mode: "focused" }
+  /** Reveal in place unless the tab would be hidden with the Explorer sidebar. */
+  | { mode: "main" }
   /** Nobody placed this tab — reconciliation and other opens with no user behind them. */
   | { mode: "ambient" };
 
@@ -1528,6 +1530,7 @@ export function openTabInLayoutFocused(input: OpenTabInLayoutInput): OpenTabInLa
       tabId: existingTab.tabId,
       layout: revealExistingTab({
         layout: nextLayout,
+        explorerSidebarPaneId: input.explorerSidebarPaneId,
         tabId: existingTab.tabId,
         placement: input.placement,
         paneFocusHistory: input.paneFocusHistory,
@@ -1555,6 +1558,7 @@ export function revealTargetInLayout(input: CreateTabInLayoutInput): OpenTabInLa
       tabId: existingTab.tabId,
       layout: revealExistingTab({
         layout: updateExistingTabTarget(input.layout, existingTab, input.target),
+        explorerSidebarPaneId: input.explorerSidebarPaneId,
         tabId: existingTab.tabId,
         placement: input.placement,
         paneFocusHistory: input.paneFocusHistory,
@@ -1567,23 +1571,27 @@ export function revealTargetInLayout(input: CreateTabInLayoutInput): OpenTabInLa
   });
 }
 
-/**
- * Brings an already-open tab to the user. Only an explicit pane-local placement
- * relocates it; every other open finds it where the user last put it.
- */
 function revealExistingTab(input: {
   layout: WorkspaceLayout;
   tabId: string;
   placement: WorkspaceTabPlacement;
+  explorerSidebarPaneId: string | null;
   paneFocusHistory?: PaneTabFocusHistory;
 }): WorkspaceLayout {
-  if (input.placement.mode === "pane") {
+  if (input.placement.mode === "pane" || input.placement.mode === "main") {
     const currentPane = findPaneContainingTab(asInternalNode(input.layout.root), input.tabId);
-    if (currentPane?.id !== input.placement.paneId) {
+    let destination = currentPane?.id;
+    if (input.placement.mode === "pane") {
+      destination = input.placement.paneId;
+    } else if (currentPane?.id === input.explorerSidebarPaneId) {
+      destination = input.layout.focusedPaneId ?? DEFAULT_PANE_ID;
+    }
+    if (destination && currentPane?.id !== destination) {
       const moved = moveTabToPaneInLayout({
         layout: input.layout,
         tabId: input.tabId,
-        toPaneId: input.placement.paneId,
+        toPaneId: destination,
+        explorerSidebarPaneId: input.explorerSidebarPaneId,
         paneFocusHistory: input.paneFocusHistory,
       });
       if (moved) {

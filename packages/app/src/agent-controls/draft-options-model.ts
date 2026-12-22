@@ -138,8 +138,8 @@ export function openDraftOptions(input: {
  * once the provider has told us it still draws a control for that key, and never over the seed.
  * An edit of a key an earlier answer drew as a control stops applying when the latest answer
  * draws none for it (the model changed to one without that control) and applies again when a
- * control for it returns. An edit of a key no answer has drawn is an option without a control
- * and always applies.
+ * control for it returns. The same applies to a profile's initial control values. Options
+ * no answer has drawn always apply.
  */
 export function ownDraftOptions(state: DraftOptionsState): ProviderOptions | undefined {
   const controlKeys = new Set((state.resolved?.controls ?? []).map((control) => control.key));
@@ -148,8 +148,8 @@ export function ownDraftOptions(state: DraftOptionsState): ProviderOptions | und
       ([key]) => controlKeys.has(key) && !(key in state.seed),
     ),
   );
-  const edits = withoutLostControls(state.edits, state.drawn, controlKeys);
-  const own = withoutRemovals({ ...state.seed, ...remembered, ...edits });
+  const layers = { ...state.seed, ...remembered, ...state.edits };
+  const own = withoutRemovals(withoutLostControls(layers, state.drawn, controlKeys));
   return Object.keys(own).length > 0 ? own : undefined;
 }
 

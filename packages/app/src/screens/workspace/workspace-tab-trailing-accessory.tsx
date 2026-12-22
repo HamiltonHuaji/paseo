@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { FilePanelOpenWithMenu } from "@/file-panels";
 import type { WorkspaceTabMenuEntry } from "@/screens/workspace/workspace-tab-menu";
+import { BossKeyMenuItem } from "./boss-key-menu-item";
 import type { Theme } from "@/styles/theme";
 
 const ThemedEllipsis = withUnistyles(Ellipsis);
@@ -127,6 +128,9 @@ export function MobileTabTrailingAccessory({
       >
         {menuEntries.map((entry) => {
           if (entry.kind === "separator") return <DropdownMenuSeparator key={entry.key} />;
+          if (entry.kind === "boss-key") {
+            return <BossKeyMenuItem key={entry.key} target={entry.target} testID={entry.testID} />;
+          }
           if (entry.kind === "file-panel-open-with") {
             return <Fragment key={entry.key}>{openWith?.trigger}</Fragment>;
           }

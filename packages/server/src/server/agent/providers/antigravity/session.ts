@@ -1,3 +1,4 @@
+import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { watchNativeTitle } from "./session-titles.js";
@@ -43,7 +44,6 @@ import {
 import type { AntigravityHub } from "./hub.js";
 import {
   EmptyResponse,
-  type NativeModel,
   type NativeState,
   type NativeStep,
   StateResponse,
@@ -52,6 +52,11 @@ import {
   foregroundIdle,
 } from "./native-schema.js";
 import { interactionResponse, pendingInteraction, type PendingInteraction } from "./permissions.js";
+import {
+  AntigravitySelectionError,
+  type AntigravityModels,
+  type ModelSelection,
+} from "./models.js";
 import { AntigravityRpcError } from "./native-rpc.js";
 
 const writers = new Map<string, AntigravitySession>();
@@ -72,7 +77,7 @@ export interface SessionOptions {
   launchContext?: AgentLaunchContext;
   handle: AgentPersistenceHandle;
   hub: Pick<AntigravityHub, "rpc" | "close">;
-  resolveModel: (hub: Pick<AntigravityHub, "rpc">, id?: string) => Promise<NativeModel>;
+  getModels: () => Promise<AntigravityModels>;
   historyOnly?: boolean;
   onClosed?: () => void;
 }
@@ -90,6 +95,11 @@ export class AntigravitySession implements AgentSession {
   private handle: AgentPersistenceHandle;
   private hub: Pick<AntigravityHub, "rpc" | "close">;
   private readonly config: AgentSessionConfig;
+  private selection?: ModelSelection;
+  openOptionsPatch?: ProviderOptions;
+  get controls() {
+    return this.selection?.controls;
+  }
   private state!: NativeState;
   private baseSpec: Record<string, unknown> = {};
   private baseConfig: Record<string, unknown> = {};
@@ -158,7 +168,19 @@ export class AntigravitySession implements AgentSession {
     this.state = state;
     await this.loadConfiguration(state);
     this.bindTitleFeed();
-    if (!this.options.historyOnly) this.startObserver();
+    if (!this.options.historyOnly) {
+      const catalog = await this.options.getModels();
+      try {
+        this.selection = catalog.select(this.config);
+      } catch (error) {
+        // A retired selection must still open for correction. Input revalidates it.
+        if (!(error instanceof AntigravitySelectionError)) throw error;
+      }
+      if (this.selection?.executor && this.config.providerOptions?.orchestrator !== true) {
+        this.openOptionsPatch = { orchestrator: true };
+      }
+      this.startObserver();
+    }
   }
 
   private async loadConfiguration(state: NativeState): Promise<void> {
@@ -224,7 +246,7 @@ export class AntigravitySession implements AgentSession {
   ): Promise<{ turnId: string }> {
     this.requireInteractive();
     if (this.active || this.sending) throw new Error("Antigravity already has an active turn");
-    const model = await this.options.resolveModel(this.hub, this.config.model);
+    const model = await this.inputModel();
     this.requireInteractive();
     if (this.active || this.sending) throw new Error("Antigravity turn started concurrently");
     const turn = this.newTurn();
@@ -284,7 +306,7 @@ export class AntigravitySession implements AgentSession {
     this.requireInteractive();
     if (!this.active || this.active.id !== options.expectedTurnId || this.sending)
       return { status: "unavailable" };
-    const model = await this.options.resolveModel(this.hub, this.config.model);
+    const model = await this.inputModel();
     if (!this.active || this.active.id !== options.expectedTurnId) return { status: "unavailable" };
     const pending = options.clearPendingPermissions ? [...this.permissions.values()] : [];
     const receipt = await this.deliver(prompt, options, model);
@@ -318,7 +340,7 @@ export class AntigravitySession implements AgentSession {
   private async deliver(
     prompt: AgentPromptInput,
     options: AgentRunOptions,
-    model: NativeModel,
+    model: ModelSelection,
   ): Promise<{ providerMessageId?: string; replayed: boolean }> {
     if (options.outputSchema)
       throw new Error("Antigravity native RPC does not support structured output");
@@ -339,6 +361,7 @@ export class AntigravitySession implements AgentSession {
         this.config,
         this.options.launchContext,
         this.previousServerNames,
+        model,
       );
       const builtin = object(spec.builtinAgent);
       const baseConfig = { ...this.baseConfig, ...object(builtin.cascadeConfig) };
@@ -348,9 +371,13 @@ export class AntigravitySession implements AgentSession {
       const appliedGrants = paseoPermissionGrants(this.config).filter(
         (grant) => !inheritedGrants.has(grant),
       );
-      const nativeConfig = cascadeConfig(baseConfig, this.config, model, this.previousGrants);
+      const nativeConfig = cascadeConfig(
+        baseConfig,
+        this.config,
+        model.native,
+        this.previousGrants,
+      );
       recordAcceptedConfig = () => {
-        this.config.model = model.modelId;
         this.previousServerNames = ownedServers(this.config, this.options.launchContext);
         this.previousGrants = appliedGrants;
       };
@@ -368,7 +395,6 @@ export class AntigravitySession implements AgentSession {
           customAgentSpec: {
             builtinAgent: {
               ...builtin,
-              model: model.modelOrAlias?.model,
               cascadeConfig: nativeConfig,
             },
           },
@@ -1050,7 +1076,8 @@ export class AntigravitySession implements AgentSession {
     return {
       provider: this.provider,
       sessionId: this.id,
-      model: this.config.model ?? null,
+      model: this.selection?.model ?? this.config.model ?? null,
+      thinkingOptionId: this.selection?.thinkingOptionId ?? this.config.thinkingOptionId ?? null,
       modeId: this.config.modeId ?? "full-access",
     };
   }
@@ -1064,10 +1091,59 @@ export class AntigravitySession implements AgentSession {
     validateMode(modeId);
     this.config.modeId = modeId;
   }
+  private async inputModel(): Promise<ModelSelection> {
+    // A manual catalogue refresh also changes the tokens used by existing sessions.
+    const catalog = await this.options.getModels();
+    this.selection = catalog.select(this.config);
+    return this.selection;
+  }
+
   async setModel(id: string | null) {
-    const model = await this.options.resolveModel(this.hub, id ?? undefined);
-    this.config.model = model.modelId;
-    return { model: model.modelId };
+    const catalog = await this.options.getModels();
+    const previous = this.selection;
+    const model = id ?? undefined;
+    const providerOptions = { ...this.config.providerOptions };
+    if (previous?.executor) providerOptions.orchestrator = true;
+    const next = catalog.select({ model, providerOptions }, id ? (previous ?? null) : null);
+    this.config.model = id ? next.model : undefined;
+    this.selection = next;
+    const orchestrator = Boolean(next.executor);
+    if (
+      orchestrator !== Boolean(this.config.providerOptions?.orchestrator) ||
+      orchestrator !== Boolean(previous?.executor)
+    ) {
+      this.config.providerOptions = { ...this.config.providerOptions, orchestrator };
+      this.emit({ type: "options_changed", provider: this.provider, patch: { orchestrator } });
+    }
+    if (
+      previous?.thinkingOptionId !== next.thinkingOptionId ||
+      this.config.thinkingOptionId !== next.thinkingOptionId
+    ) {
+      this.config.thinkingOptionId = next.thinkingOptionId;
+      this.emit({
+        type: "thinking_option_changed",
+        provider: this.provider,
+        thinkingOptionId: next.thinkingOptionId ?? null,
+      });
+    }
+    return { model: next.model };
+  }
+
+  async setThinkingOption(id: string | null) {
+    const catalog = await this.options.getModels();
+    const next = catalog.select({ ...this.config, thinkingOptionId: id ?? undefined });
+    this.config.thinkingOptionId = next.thinkingOptionId;
+    this.selection = next;
+  }
+
+  async applyOptions(options: ProviderOptions) {
+    const catalog = await this.options.getModels();
+    for (const key of Object.keys(options)) {
+      if (!catalog.supportsOption(key)) throw new Error("Unsupported Antigravity option: " + key);
+    }
+    const providerOptions = { ...this.config.providerOptions, ...options };
+    this.selection = catalog.select({ ...this.config, providerOptions });
+    this.config.providerOptions = providerOptions;
   }
   describePersistence(): AgentPersistenceHandle {
     return {
@@ -1099,6 +1175,7 @@ export class AntigravitySession implements AgentSession {
       config,
       launch,
       this.previousServerNames,
+      (await this.options.getModels()).select(config),
     );
   }
 
@@ -1136,6 +1213,7 @@ export class AntigravitySession implements AgentSession {
         this.config,
         this.options.launchContext,
         this.previousServerNames,
+        this.selection,
       ),
     });
     await this.switchBranch({

@@ -121,6 +121,7 @@ export type UserComposerAttachment =
     };
 
 export type WorkspaceComposerAttachment =
+  | { kind: "visualization"; id: string; attachment: Extract<AgentAttachment, { type: "text" }> }
   | {
       kind: "browser_element";
       attachment: BrowserElementAttachment;

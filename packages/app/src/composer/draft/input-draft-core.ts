@@ -1,3 +1,4 @@
+import { findModelByReference } from "@/provider-selection/model-catalog";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { DraftAgentControlsProps } from "@/composer/agent-controls";
@@ -42,6 +43,8 @@ export function buildDraftAgentControls(input: {
     metadata,
     onSetMetadata,
   } = input;
+  const model = findModelByReference(formState.availableModels, input.effectiveModelId);
+  const isOrchestratorAlias = model?.metadata?.orchestratorModelId === formState.selectedModel;
   return {
     providerDefinitions: formState.providerDefinitions,
     selectedProvider: formState.selectedProvider,
@@ -49,7 +52,7 @@ export function buildDraftAgentControls(input: {
     selectedMode: formState.selectedMode,
     onSelectMode: formState.setModeFromUser,
     models: formState.availableModels,
-    selectedModel: formState.selectedModel,
+    selectedModel: isOrchestratorAlias && model ? model.id : formState.selectedModel,
     effectiveModelId: input.effectiveModelId,
     onSelectModel: formState.setModelFromUser,
     isModelLoading: formState.isModelLoading,

@@ -218,6 +218,7 @@ function MobileWorkspaceTabOption({
   const menuEntries = buildWorkspaceTabMenuEntries({
     surface: "mobile",
     serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
     tab,
     index: tabIndex,
     tabCount,

@@ -4,6 +4,30 @@ import { reduceTurnLiveness, resolveTurnPresentation, TURN_LIVENESS_IDLE } from 
 describe("turn activity", () => {
   const startedAt = new Date("2026-07-31T10:00:00.000Z");
 
+  it("keeps a live rest across a delayed stream open, but never across turns", () => {
+    const turn = { turnId: "one", startedAt };
+    const persistent = { restingUntilMs: startedAt.getTime() + 60000 };
+    const sleeping = reduceTurnLiveness(TURN_LIVENESS_IDLE, {
+      type: "snapshot",
+      activeTurn: { ...turn, persistent },
+    });
+    const duplicate = reduceTurnLiveness(sleeping, { type: "stream_open", turn });
+    expect(resolveTurnPresentation(duplicate, false).persistent).toEqual(persistent);
+    const awake = reduceTurnLiveness(duplicate, {
+      type: "snapshot",
+      activeTurn: { ...turn, persistent: {} },
+    });
+    expect(resolveTurnPresentation(awake, false).persistent).toEqual({});
+    const next = reduceTurnLiveness(sleeping, {
+      type: "stream_open",
+      turn: { turnId: "two", startedAt },
+    });
+    expect(resolveTurnPresentation(next, false).persistent).toBeUndefined();
+    expect(reduceTurnLiveness(sleeping, { type: "stream_close", turnId: "one" })).toEqual(
+      TURN_LIVENESS_IDLE,
+    );
+  });
+
   it("ignores a terminal event for another turn", () => {
     const open = reduceTurnLiveness(TURN_LIVENESS_IDLE, {
       type: "stream_open",

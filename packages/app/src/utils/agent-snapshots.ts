@@ -16,6 +16,7 @@ function normalizeActiveTurn(
   if (snapshot.activeTurn) {
     return {
       turnId: snapshot.activeTurn.turnId,
+      persistent: snapshot.activeTurn.persistent,
       startedAt: snapshot.activeTurn.startedAt ? new Date(snapshot.activeTurn.startedAt) : null,
     };
   }
@@ -38,6 +39,7 @@ function projectActiveTurn(agent: Agent): Pick<AgentSnapshotPayload, "activeTurn
   return {
     activeTurn: {
       turnId: agent.turn.turnId,
+      persistent: agent.turn.persistent,
       startedAt: agent.turn.startedAt?.toISOString() ?? null,
     },
   };

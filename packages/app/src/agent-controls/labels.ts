@@ -33,6 +33,7 @@ export function formatAgentModeLabel(mode: ControlLabelInput): string {
 }
 
 export function formatThinkingOptionLabel(option: ControlLabelInput): string {
+  if (option.id === "persistent") return "∞ Persistent";
   const rawLabel = (option.label ?? option.id).trim();
   const compactLabel = rawLabel.replace(/[\s_-]+/g, "").toLowerCase();
 

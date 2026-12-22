@@ -85,6 +85,7 @@ import {
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type { JsonValue, ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type { PersistentTurn } from "@getpaseo/protocol/messages";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import {
@@ -595,6 +596,7 @@ interface ManagedAgentBase {
   providerSessionIds?: string[];
   activeTurnId: string | null;
   activeTurnStartedAt: Date | null;
+  persistentTurn?: PersistentTurn;
   lastUsage?: AgentUsage;
   /** Provider-owned session metrics, replaced whole on every provider update. */
   sessionMetrics?: AgentMetric[];
@@ -4538,6 +4540,7 @@ export class AgentManager {
   }
 
   private openActiveTurn(agent: ActiveManagedAgent, turnId: string, startedAt: Date): void {
+    if (agent.activeTurnId !== turnId) agent.persistentTurn = undefined;
     agent.activeTurnId = turnId;
     agent.activeTurnStartedAt = startedAt;
   }
@@ -4552,6 +4555,7 @@ export class AgentManager {
     if (turnId && agent.activeTurnId !== turnId) return "stale";
     agent.activeTurnId = null;
     agent.activeTurnStartedAt = null;
+    agent.persistentTurn = undefined;
     return "closed_current";
   }
 
@@ -6455,11 +6459,20 @@ export class AgentManager {
     options?: HandleStreamEventOptions,
   ): Promise<boolean> {
     event = limitAgentStreamEventContent(event);
-    const identified = attachManagedTurnIdentity(agent, event, options?.fromHistory === true);
+    const fromHistory = options?.fromHistory === true;
+    const identified = attachManagedTurnIdentity(agent, event, fromHistory);
     event = identified.event;
     const eventTurnId = identified.turnId;
     const isForegroundEvent = agent.activeForegroundTurnId === eventTurnId;
     this.traceHandleStreamEventStart(agent, event, eventTurnId, isForegroundEvent);
+    if (event.type === "persistent_turn_updated") {
+      // Only the current snapshot owns this state. It must never wake stream waiters.
+      if (!fromHistory && eventTurnId && eventTurnId === agent.activeTurnId) {
+        agent.persistentTurn = event.persistent;
+        this.emitState(agent);
+      }
+      return false;
+    }
     if (
       eventTurnId &&
       isTurnTerminalEvent(event) &&
@@ -6470,7 +6483,7 @@ export class AgentManager {
     }
 
     // Only update timestamp for live events, not history replay
-    if (!options?.fromHistory) {
+    if (!fromHistory) {
       this.touchUpdatedAt(agent);
       if (this.agentStreamCoalescer.handle(agent.id, event)) {
         this.traceCoalescerBuffered(agent, event, eventTurnId);
@@ -6481,11 +6494,7 @@ export class AgentManager {
 
     let terminalDisposition: ActiveTurnTerminalDisposition = "untracked";
     if (isTurnTerminalEvent(event)) {
-      terminalDisposition = this.applyActiveTurnTerminal(
-        agent,
-        eventTurnId,
-        options?.fromHistory === true,
-      );
+      terminalDisposition = this.applyActiveTurnTerminal(agent, eventTurnId, fromHistory);
     }
 
     event = this.settleTurnMetrics({ agent, event, options, terminalDisposition });
@@ -6505,7 +6514,7 @@ export class AgentManager {
       await dispatchPromise;
     }
 
-    if (!options?.fromHistory) {
+    if (!fromHistory) {
       if (isTurnTerminalEvent(event)) {
         this.runs.settleTerminalRun(agent.id, eventTurnId);
         if (isForegroundEvent) {

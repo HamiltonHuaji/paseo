@@ -31,6 +31,27 @@ const base: AgentFactsInput = {
 };
 
 describe("buildAgentFactsLine", () => {
+  it("shows Orchestrator alongside planner effort", () => {
+    expect(
+      buildAgentFactsLine({
+        ...base,
+        models: [
+          {
+            provider: "antigravity",
+            id: "neon",
+            label: "Neon",
+            metadata: { orchestratorModelId: "orch" },
+            thinkingOptions: [{ id: "high", label: "High" }],
+          },
+        ],
+        runtimeModelId: "neon",
+        options: { orchestrator: true },
+        runtimeThinkingOptionId: null,
+        explicitThinkingOptionId: "high",
+      }),
+    ).toBe("Neon · Orchestrator · High · Bypass permissions · 56k / 200k tokens (28%)");
+  });
+
   it("joins model, thinking, mode, and context usage as the controls show them", () => {
     expect(buildAgentFactsLine(base)).toBe(
       "Fable 5.1 · High · Bypass permissions · 56k / 200k tokens (28%)",

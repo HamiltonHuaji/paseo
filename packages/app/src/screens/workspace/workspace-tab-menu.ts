@@ -1,4 +1,5 @@
 import type { DragOrientation } from "@/components/drag-orientation";
+import type { BossKeyTarget } from "@/hooks/use-settings/storage";
 import { openAgentHeartbeats } from "@/schedules/heartbeat-editor";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { i18n } from "@/i18n/i18next";
@@ -70,6 +71,12 @@ export type WorkspaceTabMenuEntry =
       key: string;
     }
   | {
+      kind: "boss-key";
+      key: string;
+      target: BossKeyTarget;
+      testID: string;
+    }
+  | {
       /** Where the file tab's "Open with…" row goes; it renders only for files with several panels. */
       kind: "file-panel-open-with";
       key: string;
@@ -77,6 +84,7 @@ export type WorkspaceTabMenuEntry =
 
 interface BuildWorkspaceTabMenuEntriesInput {
   serverId?: string;
+  workspaceId?: string;
   surface: WorkspaceTabMenuSurface;
   tab: WorkspaceTabDescriptor;
   index: number;
@@ -101,6 +109,7 @@ interface BuildWorkspaceTabMenuEntriesInput {
 interface BuildWorkspaceDesktopTabActionsInput {
   orientation?: DragOrientation;
   serverId?: string;
+  workspaceId?: string;
   tab: WorkspaceTabDescriptor;
   index: number;
   tabCount: number;
@@ -240,7 +249,15 @@ export function buildWorkspaceTabMenuEntries(
 
   if (tab.target.kind === "agent") {
     const { agentId } = tab.target;
-    const serverId = input.serverId;
+    const { serverId, workspaceId } = input;
+    if (serverId && workspaceId) {
+      entries.push({
+        kind: "boss-key",
+        key: "boss-key",
+        target: { serverId, workspaceId, agentId },
+        testID: `${menuTestIDBase}-boss-key`,
+      });
+    }
     if (serverId)
       entries.push({
         kind: "item",
@@ -423,6 +440,7 @@ export function buildWorkspaceDesktopTabActions(
     menuEntries: buildWorkspaceTabMenuEntries({
       surface: input.orientation === "vertical" ? "desktop-rail" : "desktop",
       serverId: input.serverId,
+      workspaceId: input.workspaceId,
       tab: input.tab,
       index: input.index,
       tabCount: input.tabCount,

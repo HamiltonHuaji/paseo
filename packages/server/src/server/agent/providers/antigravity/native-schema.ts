@@ -206,12 +206,59 @@ export const ModelConfig = z.object({
 export const ModelResponse = z.object({
   errorMessage: z.string().optional(),
   clientModelConfigs: z.array(ModelConfig).default([]),
+  groupedModels: z
+    .record(
+      z.string(),
+      z.object({
+        displayName: z.string().optional(),
+        defaultThinkingSuffix: z.string().optional(),
+        supportedThinkingLevels: z
+          .array(
+            z.object({
+              thinkingSuffix: z.string(),
+              thinkingDisplayName: z.string().optional(),
+            }),
+          )
+          .default([]),
+      }),
+    )
+    .default({}),
   defaultOverrideModelConfig: z
     .object({ modelOrAlias: ModelReference.optional(), versionId: z.string().optional() })
     .optional(),
 });
+export const ModelFlags = z.object({
+  experimentConfig: z
+    .object({
+      experiments: z
+        .array(
+          z.object({
+            keyString: z.string().optional(),
+            disabled: z.boolean().optional(),
+            string: z.string().optional(),
+          }),
+        )
+        .default([]),
+    })
+    .optional(),
+});
+
+const ModelRoles = z.object({
+  orchestrators: z.array(z.string()),
+  executors: z.array(z.string()),
+});
+export type ModelRoles = z.infer<typeof ModelRoles>;
+
+export function modelRoles(flags: z.infer<typeof ModelFlags>): ModelRoles | undefined {
+  const active = flags.experimentConfig?.experiments.filter((flag) => !flag.disabled);
+  if (!active?.some((flag) => flag.keyString === "enable-orchestrator-model-selection")) return;
+  const roles = active.find((flag) => flag.keyString === "orchestrator-model-roles")?.string;
+  return roles ? ModelRoles.parse(JSON.parse(roles)) : undefined;
+}
+
 export type NativeModel = z.infer<typeof ModelConfig>;
-export function defaultModelId(catalog: z.infer<typeof ModelResponse>): string | undefined {
+export type NativeCatalog = z.infer<typeof ModelResponse>;
+export function defaultModelId(catalog: NativeCatalog): string | undefined {
   const reference = catalog.defaultOverrideModelConfig?.modelOrAlias;
   if (!reference) return undefined;
   return catalog.clientModelConfigs.find(

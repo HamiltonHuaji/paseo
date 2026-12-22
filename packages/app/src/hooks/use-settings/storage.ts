@@ -96,6 +96,13 @@ const contentWidthPresetSchema = z.enum(["default", "wide", "full"]);
 export type ContentWidthPreset = z.infer<typeof contentWidthPresetSchema>;
 type ContentWidth = ContentWidthPreset | number;
 
+const BossKeyTargetSchema = z.object({
+  serverId: z.string().trim().min(1),
+  workspaceId: z.string().trim().min(1),
+  agentId: z.string().trim().min(1),
+});
+export type BossKeyTarget = z.infer<typeof BossKeyTargetSchema>;
+
 export interface AppSettings {
   theme: ThemePreference;
   /** Which contributed theme `theme: "plugin"` selects. */
@@ -115,6 +122,7 @@ export interface AppSettings {
   workspaceTitleSource: WorkspaceTitleSource;
   workspaceTabPlacement: WorkspaceTabPlacement;
   workspaceTabRailWidth: number;
+  bossKeyTarget: BossKeyTarget | null;
   sidebarWorkspaceTrailing: SidebarWorkspaceTrailing;
   sidebarRowItems: SidebarRowItems;
   sidebarChecksDisplay: SidebarChecksDisplay;
@@ -181,6 +189,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   workspaceTitleSource: "title",
   workspaceTabPlacement: "top",
   workspaceTabRailWidth: DEFAULT_WORKSPACE_TAB_RAIL_WIDTH,
+  bossKeyTarget: null,
   sidebarWorkspaceTrailing: "timestamp",
   sidebarRowItems: DEFAULT_SIDEBAR_ROW_ITEMS,
   sidebarChecksDisplay: DEFAULT_SIDEBAR_CHECKS_DISPLAY,
@@ -281,6 +290,7 @@ const StoredAppSettingsSchema = z
     syntaxTheme: z.string().refine(isSyntaxThemeId).catch("one"),
     workspaceTitleSource: z.enum(["title", "branch"]).catch("title"),
     workspaceTabPlacement: z.enum(["top", "left"]).catch("top"),
+    bossKeyTarget: BossKeyTargetSchema.nullable().catch(null),
     workspaceTabRailWidth: clampedNumber(
       MIN_WORKSPACE_TAB_RAIL_WIDTH,
       MAX_WORKSPACE_TAB_RAIL_WIDTH,

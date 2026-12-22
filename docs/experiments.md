@@ -871,27 +871,6 @@ with empty `mounts` and `entries` explicitly disables viewers at that target.
 The progress-refresh RPC is deliberately absent from the agent tool catalog. Agents configure
 `progressPlans` and `progressSource`; clients request observations from the daemon.
 
-Ship a `track-experiments` orchestration skill. It teaches agents to:
-
-- find or create an Experiment before sustained experimental work;
-- create an Attempt for each concrete probe, run, retry, evaluation, or deployment;
-- fill W&B, job, and output directory fields as they become known;
-- configure a plan and log or command source once for long-running work;
-- never poll progress merely to keep the project record current;
-- request blob paths instead of constructing them;
-- keep one-off machine-learning configs and scripts in Experiment or Attempt storage so project
-  config and script directories remain reusable;
-- configure static viewer mounts and entries after generating results;
-- close an Experiment only after recording its conclusion;
-- keep detailed coding progress in the agent's own plan.
-
-The skill describes tools and workflow. It does not describe SQLite or the `.paseo/v1/state.db`
-tables.
-
-Post-turn reporting may fork the completed Agent context, invoke the skill with a fixed update form,
-submit the mutations on behalf of the source Agent, and archive the reporting fork. A fork used for
-actual work records its own Agent touches.
-
 ## Non-goals
 
 V1 does not include:
@@ -915,7 +894,7 @@ V1 does not include:
 
 1. Add the Project-root locator, SQLite store, blob allocation, and CLI CRUD.
 2. Add protocol capability gating, daemon RPCs, and app/client SDK methods.
-3. Add agent tools, Agent touches, and the orchestration skill.
+3. Add agent tools and Agent touches.
 4. Add Goal-grouped Experiment and Attempt client views.
 5. Add on-demand log and command progress refresh with cached observations.
 6. Add static mount resolution, viewer inheritance, and embedded viewer navigation.

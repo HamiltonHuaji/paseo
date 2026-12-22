@@ -485,6 +485,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
 
   useKeyboardShortcuts({
     enabled: keyboardShortcutsEnabled,
+    bossKeyTarget: settings.bossKeyTarget,
     isMobile: isCompactLayout,
     isWorkspaceFocusModeEnabled,
     toggleAgentList,

@@ -3496,6 +3496,33 @@ describe("workspace-layout-store actions", () => {
     expect(findPaneById(layout.root, "explorer")?.hidden).toBe(true);
   });
 
+  it("reveals an agent from a hidden Explorer in the main area without duplicating the tab", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+    const paneId = store.showExplorerSidebar(workspaceKey)!;
+    const target = { kind: "agent", agentId: "marked" } as const;
+    const tabId = store.openTab({
+      workspaceKey,
+      target,
+      intent: "reveal",
+      placement: { mode: "pane", paneId },
+    });
+    store.hideExplorerSidebar(workspaceKey);
+    const revealed = store.openTab({
+      workspaceKey,
+      target,
+      intent: "reveal",
+      placement: { mode: "main" },
+    });
+    const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    expect(revealed).toBe(tabId);
+    expect(findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId).toBe(tabId);
+    expect(findPaneById(layout.root, paneId)?.hidden).toBe(true);
+    expect(collectAllTabs(layout.root).filter((tab) => tab.target.kind === "agent")).toHaveLength(
+      1,
+    );
+  });
+
   it("persists explicit agent opens per workspace", () => {
     const workspaceKey = createWorkspaceKey();
     const otherWorkspaceKey = buildWorkspaceTabPersistenceKey({

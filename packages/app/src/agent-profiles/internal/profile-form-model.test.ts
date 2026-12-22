@@ -91,6 +91,50 @@ function toggledOnOpus(): AgentProfileFormModel {
 }
 
 describe("openAgentProfileForm", () => {
+  it("keeps the planner effort editable when opening an Orchestrator profile", () => {
+    const model = openAgentProfileForm({
+      mode: "edit",
+      profile: {
+        id: "p",
+        name: "Delegate",
+        provider: "antigravity",
+        model: "gemini-pro-orchestrator-neon",
+      },
+      entries: [
+        {
+          provider: "antigravity",
+          status: "ready",
+          enabled: true,
+          models: [
+            {
+              id: "gemini-4-neon",
+              provider: "antigravity",
+              label: "Gemini 4 Neon",
+              aliases: ["gemini-pro-orchestrator-neon"],
+              metadata: { orchestratorModelId: "gemini-pro-orchestrator-neon" },
+              thinkingOptions: [{ id: "high", label: "High" }],
+            },
+          ],
+        },
+      ],
+    });
+    expect(model.getState().submitValue).toMatchObject({
+      model: "gemini-4-neon",
+      options: { orchestrator: true },
+    });
+    expect(model.getState().disclosure.showThinkingField).toBe(true);
+    model.applyControls(model.getState().controlsRequestKey ?? "", {
+      controls: [{ key: "orchestrator", label: "Orchestrator", type: "toggle" }],
+      options: { orchestrator: true },
+    });
+    model.setOption("orchestrator", false);
+    expect(model.getState().disclosure.showThinkingField).toBe(true);
+    expect(model.getState().submitValue).toMatchObject({
+      thinkingOptionId: "high",
+      options: { orchestrator: false },
+    });
+  });
+
   it("starts a create form empty and cannot submit", () => {
     const model = openWithCatalog({ mode: "create" });
     const state = model.getState();

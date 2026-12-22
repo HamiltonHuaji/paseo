@@ -84,6 +84,14 @@ Native builds narrow this gap rather than closing it outright. The WebView refus
 
 If you don't trust a page, read it in `Source`, which executes nothing. Source is available as an editable view on supported web hosts and a read-only view everywhere else.
 
+## Inline visualizations
+
+Opening chat history can run JavaScript. A standalone Visualize reference in an assistant reply loads an HTML fragment and available Visualize assets from that conversation's host. Treat both as untrusted. The isolated document has no direct access to Paseo, its file service or the conversation. The navigation limitations described under [HTML file preview](#html-file-preview) also apply here.
+
+Remote resources start disabled. Allowing online resources for a widget lets it load scripts and assets from selected CDNs. Those scripts can read the widget's data and receive input inside the widget. Do not enter secrets into it.
+
+Paseo stores the widget's state on the viewing device. The widget chooses which values to mark as shareable. Review or remove the selection attached to the composer before sending. Paseo excludes the private state field from attachments. Requests to send a follow-up or open an external link through the bridge require confirmation.
+
 ## Agent authentication
 
 Paseo wraps agent CLIs (Claude Code, Codex, OpenCode) but does not manage their authentication. Each agent provider handles its own credentials. Paseo never stores or transmits provider API keys. Agents run in your user context with your existing credentials.

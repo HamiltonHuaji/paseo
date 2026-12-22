@@ -171,6 +171,7 @@ export function toAgentPayload(
       ? {
           turnId: agent.activeTurnId,
           startedAt: agent.activeTurnStartedAt?.toISOString() ?? null,
+          persistent: agent.persistentTurn,
         }
       : null,
     capabilities: cloneCapabilities(agent.capabilities),

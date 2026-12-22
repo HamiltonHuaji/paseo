@@ -133,6 +133,32 @@ describe("resolveDefaultModel", () => {
 });
 
 describe("model aliases", () => {
+  it("retains the effort encoded in a previous Antigravity selection", () => {
+    const model = {
+      provider: "antigravity",
+      id: "gemini-4-neon",
+      label: "Gemini 4 Neon",
+      aliases: ["gemini-4-neon-xhigh"],
+      defaultThinkingOptionId: "high",
+      thinkingOptions: [
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra High", metadata: { nativeModelId: "gemini-4-neon-xhigh" } },
+      ],
+    };
+    const resolved = resolveFormState(
+      undefined,
+      {
+        provider: "antigravity",
+        providerPreferences: { antigravity: { model: "gemini-4-neon-xhigh" } },
+      },
+      [model],
+      INITIAL_USER_MODIFIED,
+      makeState().form,
+      makeProviderMap(),
+    );
+    expect(resolved).toMatchObject({ model: model.id, thinkingOptionId: "xhigh" });
+  });
+
   it("canonicalizes a retired preferred model and restores thinking from its alias key", () => {
     const resolved = resolveFormState(
       undefined,

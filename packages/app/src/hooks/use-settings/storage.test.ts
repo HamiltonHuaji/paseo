@@ -45,6 +45,35 @@ function makeDeps(
 }
 
 describe("loadAppSettingsFromStorage", () => {
+  it("remembers one boss key session across reloads and clears it explicitly", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+    const first = { serverId: "one", workspaceId: "ws-1", agentId: "agent-1" };
+    const second = { serverId: "two", workspaceId: "ws-2", agentId: "agent-1" };
+    expect((await loadAppSettingsFromStorage(deps)).bossKeyTarget).toBeNull();
+    await saveAppSettings({ queryClient, deps, updates: { bossKeyTarget: first } });
+    expect((await loadAppSettingsFromStorage(deps)).bossKeyTarget).toEqual(first);
+    await saveAppSettings({ queryClient, deps, updates: { bossKeyTarget: second } });
+    await saveAppSettings({ queryClient, deps, updates: { theme: "dark" } });
+    expect((await loadAppSettingsFromStorage(deps)).bossKeyTarget).toEqual(second);
+    await saveAppSettings({ queryClient, deps, updates: { bossKeyTarget: null } });
+    expect((await loadAppSettingsFromStorage(deps)).bossKeyTarget).toBeNull();
+  });
+
+  it("ignores incomplete boss key targets without overwriting them on unrelated edits", async () => {
+    const bossKeyTarget = { serverId: "one", workspaceId: " ", agentId: "agent-1" };
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ bossKeyTarget }),
+      }),
+    });
+    expect((await loadAppSettingsFromStorage(deps)).bossKeyTarget).toBeNull();
+    await saveAppSettings({ queryClient: new QueryClient(), deps, updates: { theme: "dark" } });
+    expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "{}").bossKeyTarget).toEqual(
+      bossKeyTarget,
+    );
+  });
+
   it("adds a one-hour Android background default and retains an explicit opt-out", async () => {
     const deps = makeDeps({
       storage: createInMemoryKeyValueStorage({

@@ -45,12 +45,13 @@ import {
 import { startBranch, NativeBranchOutcomeUnknown } from "./branch.js";
 import { AntigravityHub } from "./hub.js";
 import {
+  ModelFlags,
+  modelRoles,
   ModelResponse,
-  defaultModelId,
-  type NativeModel,
   StartResponse,
   SummariesResponse,
 } from "./native-schema.js";
+import { AntigravityModels } from "./models.js";
 import { AntigravitySession } from "./session.js";
 import { readAntigravityUsage } from "./usage.js";
 
@@ -108,7 +109,8 @@ export class AntigravityClient implements AgentClient {
   private startingHub: Promise<SharedHubEntry> | null = null;
   private stoppingHub: Promise<void> | null = null;
   private readonly shutdownSignal = new AbortController();
-  private readonly catalogs = new WeakMap<AntigravityHub["rpc"], z.infer<typeof ModelResponse>>();
+  private readonly catalogs = new WeakMap<AntigravityHub["rpc"], AntigravityModels>();
+  private draftCatalog?: AntigravityModels;
   constructor(private readonly options: ClientOptions) {}
 
   async listCommands(): Promise<AgentSlashCommand[]> {
@@ -247,7 +249,7 @@ export class AntigravityClient implements AgentClient {
       hub,
       launchContext: launch,
       historyOnly,
-      resolveModel: (runtime, id) => this.resolveModel(runtime, id),
+      getModels: () => this.getModels(hub),
       onClosed: () => this.sessions.delete(session),
     });
     this.sessions.add(session);
@@ -265,6 +267,7 @@ export class AntigravityClient implements AgentClient {
   ): Promise<AntigravitySession> {
     const hub = await this.acquireHub(launch);
     try {
+      const selection = (await this.getModels(hub)).select(config);
       const result = await hub.rpc.call({
         method: "StartCascade",
         schema: StartResponse,
@@ -272,7 +275,7 @@ export class AntigravityClient implements AgentClient {
           workspaceUris: [pathToFileURL(config.cwd).href],
           source: "CORTEX_TRAJECTORY_SOURCE_CLI",
           trajectoryType: "CORTEX_TRAJECTORY_TYPE_CASCADE",
-          customAgentSpec: sessionSpec({}, config, launch),
+          customAgentSpec: sessionSpec({}, config, launch, [], selection),
         },
       });
       return await this.session(
@@ -404,6 +407,7 @@ export class AntigravityClient implements AgentClient {
     return createHash("sha256")
       .update(
         JSON.stringify({
+          modelCatalogVersion: 2,
           settings: this.options.runtimeSettings,
           cwd: options.scope === "workspace" ? options.cwd : homedir(),
           options: options.providerOptions,
@@ -459,50 +463,50 @@ export class AntigravityClient implements AgentClient {
   async fetchCatalog(_options: FetchCatalogOptions, context?: ProviderRefreshContext) {
     const hub = await this.acquireHub(undefined, context?.signal);
     try {
-      const catalog = await readModels(
-        hub,
-        resolveAntigravityHomeDir(this.options.runtimeSettings),
-        context?.signal,
-      );
+      const catalog = await this.refreshModels(hub, context?.signal);
       return {
         modes: MODES,
         defaultModeId: "full-access",
-        models: catalog.clientModelConfigs
-          .filter((model) => !model.disabled)
-          .map((model) => ({
-            provider: this.provider,
-            id: model.modelId,
-            label: model.label,
-            isDefault: model.modelId === defaultModelId(catalog),
-            metadata: {
-              supportedMimeTypes: Object.entries(model.supportedMimeTypes ?? {})
-                .filter(([, enabled]) => enabled)
-                .map(([mime]) => mime),
-            },
-          })),
+        models: catalog.models,
       };
     } finally {
       await hub.close();
     }
   }
-  private async resolveModel(hub: Pick<AntigravityHub, "rpc">, id?: string): Promise<NativeModel> {
-    let catalog = this.catalogs.get(hub.rpc);
-    if (!catalog) {
-      catalog = await readModels(hub, resolveAntigravityHomeDir(this.options.runtimeSettings));
-      this.catalogs.set(hub.rpc, catalog);
+
+  async listControls(config: AgentSessionConfig) {
+    // Draft edits must not start native conversations or launch a Hub on every click.
+    if (this.draftCatalog) return this.draftCatalog.draftControls(config);
+    const hub = await this.acquireHub();
+    try {
+      return (await this.getModels(hub)).draftControls(config);
+    } finally {
+      await hub.close();
     }
-    const selected = id
-      ? catalog.clientModelConfigs.find((model) => model.modelId === id && !model.disabled)
-      : (catalog.clientModelConfigs.find((model) => model.modelId === defaultModelId(catalog)) ??
-        catalog.clientModelConfigs.find((model) => !model.disabled));
-    if (!selected)
-      throw new Error(
-        id
-          ? "Antigravity model is unavailable: " + id
-          : "Antigravity advertised no model; sign into the native Hub and check account eligibility",
-      );
-    return selected;
   }
+
+  private async getModels(hub: HubRuntime): Promise<AntigravityModels> {
+    return this.catalogs.get(hub.rpc) ?? this.refreshModels(hub);
+  }
+
+  private async refreshModels(hub: HubRuntime, signal?: AbortSignal) {
+    const native = await readModels(
+      hub,
+      resolveAntigravityHomeDir(this.options.runtimeSettings),
+      signal,
+    );
+    const flags = await hub.rpc.call({
+      method: "GetMendelFlags",
+      body: {},
+      schema: ModelFlags,
+      signal,
+    });
+    const catalog = new AntigravityModels(native, modelRoles(flags));
+    this.catalogs.set(hub.rpc, catalog);
+    this.draftCatalog = catalog;
+    return catalog;
+  }
+
   private async summaries(options: { cwd?: string; signal?: AbortSignal } = {}) {
     const hub = await this.acquireHub(undefined, options.signal);
     try {

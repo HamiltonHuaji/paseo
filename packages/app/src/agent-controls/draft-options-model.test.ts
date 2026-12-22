@@ -30,6 +30,22 @@ function answer(
 }
 
 describe("draft options model", () => {
+  it("suspends a profile's Orchestrator switch on a model without that control", () => {
+    const toggle: AgentOptionControl = {
+      type: "toggle",
+      key: "orchestrator",
+      label: "Orchestrator",
+    };
+    const seed = { orchestrator: true, custom: "keep" };
+    const model = openDraftOptions({ provider: "antigravity", seed });
+    model.applyResolved(answer("antigravity", "neon", seed, [toggle]));
+    expect(ownDraftOptions(model.getState())).toEqual(seed);
+    model.applyResolved(answer("antigravity", "hydrogen", { custom: "keep" }, []));
+    expect(ownDraftOptions(model.getState())).toEqual({ custom: "keep" });
+    model.applyResolved(answer("antigravity", "carbon", {}, [toggle]));
+    expect(ownDraftOptions(model.getState())).toEqual(seed);
+  });
+
   it("retains an Ultracode option only after the current host advertises it", () => {
     const model = openDraftOptions({ provider: "claude" });
     const legacy = { provider: "claude", cwd: "/repo", thinkingOptionId: "ultracode" };

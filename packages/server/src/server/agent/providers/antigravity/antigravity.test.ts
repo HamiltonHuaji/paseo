@@ -12,8 +12,10 @@ import { AntigravityHistoryReader, completedBoundary, messageId } from "./histor
 import { AntigravitySession } from "./session.js";
 import { cascadeConfig, sessionSpec } from "./configuration.js";
 import { AntigravityClient, nativeHandle } from "./client.js";
-import { NativeStep, type NativeState } from "./native-schema.js";
+import { AntigravityModels } from "./models.js";
+import { ModelResponse, NativeStep, type NativeState } from "./native-schema.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
+import { buildAgentPrompt } from "../../prompt-attachments.js";
 import { interactionResponse, pendingInteraction } from "./permissions.js";
 import { AntigravityHub } from "./hub.js";
 import {
@@ -61,7 +63,11 @@ const Request = z
   })
   .passthrough();
 
-async function fixture(initial: NativeStep[] = []) {
+async function fixture(
+  initial: NativeStep[] = [],
+  catalog: unknown = { clientModelConfigs: [model] },
+  roles?: { orchestrators: string[]; executors: string[] },
+) {
   const id = randomUUID(),
     trajectoryId = randomUUID();
   const steps = initial;
@@ -132,6 +138,20 @@ async function fixture(initial: NativeStep[] = []) {
       const body = Request.parse(JSON.parse(buffer.subarray(streaming ? 5 : 0).toString()));
       const method = req.url!.split("/").at(-1)!;
       calls.push({ method, body });
+      if (method === "GetMendelFlags") {
+        const experiments = [
+          { keyString: "enable-orchestrator-model-selection", disabled: !roles },
+          { keyString: "orchestrator-model-roles", string: JSON.stringify(roles) },
+        ];
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ experimentConfig: { experiments } }));
+        return;
+      }
+      if (method === "GetCascadeModelConfigData") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(catalog));
+        return;
+      }
       if (method === "JetboxSubscribeToSummaries") {
         res.writeHead(200, { "Content-Type": "application/connect+json" });
         frame(res, {
@@ -250,7 +270,8 @@ async function sessionFor(runtime: Awaited<ReturnType<typeof fixture>>) {
     hub,
     handle: { provider: "antigravity", sessionId: runtime.id },
     config: { provider: "antigravity", cwd: "/workspace", model: "test" },
-    resolveModel: async () => model,
+    getModels: async () =>
+      new AntigravityModels(ModelResponse.parse({ clientModelConfigs: [model] })),
   });
   await session.initialize();
   releases.push(() => session.close());
@@ -447,6 +468,34 @@ describe("native Antigravity history", () => {
 });
 
 describe("native Antigravity input and runtime", () => {
+  it("sends pasted images as ordered Hub media on a turn and an image-only steer", async () => {
+    const runtime = await fixture();
+    const { session } = await sessionFor(runtime);
+    const png = {
+      mimeType: "image/png",
+      data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    };
+    const gif = {
+      mimeType: "image/gif",
+      data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+    };
+    const turn = await session.startTurn(buildAgentPrompt("Compare", [png, gif]));
+    await session.steerActiveTurn(buildAgentPrompt("", [png]), { expectedTurnId: turn.turnId });
+
+    const sends = runtime.calls.filter(({ method }) => method === "SendUserCascadeMessage");
+    expect(sends.map(({ body }) => ({ items: body.items, media: body.media }))).toEqual([
+      {
+        items: [{ text: "Compare" }],
+        media: [
+          { mimeType: png.mimeType, inlineData: png.data },
+          { mimeType: gif.mimeType, inlineData: gif.data },
+        ],
+      },
+      { items: [], media: [{ mimeType: png.mimeType, inlineData: png.data }] },
+    ]);
+    for (const { body } of sends) expect(body).not.toHaveProperty("images");
+  });
+
   it("settles a sparse fully-idle snapshot without retaining old queued work", async () => {
     const runtime = await fixture();
     const { session } = await sessionFor(runtime);
@@ -938,7 +987,8 @@ describe("native Antigravity input and runtime", () => {
       hub,
       handle: session.describePersistence(),
       config: { provider: "antigravity", cwd: "/workspace" },
-      resolveModel: async () => model,
+      getModels: async () =>
+        new AntigravityModels(ModelResponse.parse({ clientModelConfigs: [model] })),
     });
     await expect(other.initialize()).rejects.toThrow("already has a Paseo writer");
     await session.close();
@@ -1050,6 +1100,11 @@ async function multiConversationHub(
       .parse(JSON.parse(buffer.subarray(streaming ? 5 : 0).toString()));
     const method = req.url!.split("/").at(-1)!;
     if (method === "StartCascade") return startCascade(body, res);
+    if (method === "GetMendelFlags") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end("{}");
+      return;
+    }
     if (method === "GetCascadeModelConfigData") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ clientModelConfigs: [model] }));
@@ -1123,7 +1178,328 @@ async function multiConversationHub(
   return { rpc, signal: abort.signal, abort, close, conversations };
 }
 
+function modelCatalog() {
+  return {
+    clientModelConfigs: [
+      {
+        modelId: "gemini-4-neon-xhigh",
+        label: "Gemini 4 Neon (XHigh)",
+        modelOrAlias: { model: 37 },
+      },
+      {
+        modelId: "gemini-4-neon-high",
+        label: "Gemini 4 Neon (High)",
+        modelOrAlias: { model: 42 },
+        supportedMimeTypes: { "image/png": true, "audio/mp3": false },
+      },
+      { modelId: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)", modelOrAlias: { model: 23 } },
+      { modelId: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)", disabled: true },
+      {
+        modelId: "claude-opus-5-5-medium",
+        label: "Claude Opus 5.5 (Medium)",
+        modelOrAlias: { model: 94 },
+      },
+      {
+        modelId: "claude-opus-5-5-low",
+        label: "Claude Opus 5.5 (Low)",
+        modelOrAlias: { model: 95 },
+      },
+      { ...model, modelId: "special-high", label: "Special (Preview)" },
+    ],
+    groupedModels: {
+      "claude-opus-5-5": {
+        displayName: "Claude Opus 5.5",
+        supportedThinkingLevels: [
+          { thinkingSuffix: "low", thinkingDisplayName: "Low" },
+          { thinkingSuffix: "medium", thinkingDisplayName: "Medium" },
+        ],
+      },
+      "gemini-4-neon": {
+        displayName: "Gemini 4 Neon",
+        supportedThinkingLevels: [
+          { thinkingSuffix: "low", thinkingDisplayName: "Low" },
+          { thinkingSuffix: "medium", thinkingDisplayName: "Medium" },
+          { thinkingSuffix: "high", thinkingDisplayName: "High" },
+          { thinkingSuffix: "xhigh", thinkingDisplayName: "Extra High" },
+        ],
+      },
+    },
+    defaultOverrideModelConfig: { modelOrAlias: { model: 42 } },
+  };
+}
+
 describe("shared native Antigravity Hub", () => {
+  it("keeps ungrouped models intact even when their names and IDs look like variants", () => {
+    const clientModelConfigs = [
+      { modelId: "example-high", label: "Example (High)" },
+      { modelId: "example-low", label: "Example (Low)" },
+    ];
+    const catalog = new AntigravityModels(ModelResponse.parse({ clientModelConfigs }));
+    expect(catalog.models.map((entry) => entry.id)).toEqual(["example-high", "example-low"]);
+    expect(catalog.models[0].thinkingOptions).toBeUndefined();
+  });
+
+  it("groups native effort variants and keeps the Hub default and enabled choices per model", async () => {
+    const hub = await fixture([], modelCatalog());
+    const client = new AntigravityClient({
+      logger: pino({ enabled: false }),
+      openHub: async () => ({ rpc: hub.rpc, close: async () => undefined }),
+    });
+    releases.push(() => client.shutdown());
+    const catalog = await client.fetchCatalog({ scope: "workspace", cwd: "/workspace" });
+    expect(catalog.models).toMatchObject([
+      {
+        id: "gemini-4-neon",
+        label: "Gemini 4 Neon",
+        isDefault: true,
+        metadata: { supportedMimeTypes: ["image/png"] },
+        aliases: ["gemini-4-neon-low", "gemini-4-neon-high", "gemini-4-neon-xhigh"],
+        defaultThinkingOptionId: "high",
+        thinkingOptions: [
+          { id: "low" },
+          { id: "high", isDefault: true },
+          { id: "xhigh", label: "Extra High" },
+        ],
+      },
+      {
+        id: "claude-opus-5-5",
+        label: "Claude Opus 5.5",
+        isDefault: false,
+        defaultThinkingOptionId: "medium",
+        thinkingOptions: [{ id: "low" }, { id: "medium", isDefault: true }],
+      },
+      { id: "special-high", label: "Special (Preview)" },
+    ]);
+  });
+
+  it("uses Hub-only levels, preserves flat references and rejects retired choices without sending", async () => {
+    const catalog = {
+      clientModelConfigs: [
+        { modelId: "gemini-next-test-slow", label: "Slow", modelOrAlias: { model: 61 } },
+        { modelId: "gemini-next-test-quick", label: "Quick", modelOrAlias: { model: 62 } },
+      ],
+      groupedModels: {
+        "gemini-next-test": {
+          displayName: "Gemini Next Test",
+          defaultThinkingSuffix: "quick",
+          supportedThinkingLevels: [
+            { thinkingSuffix: "slow", thinkingDisplayName: "Deep" },
+            { thinkingSuffix: "quick", thinkingDisplayName: "Quick" },
+          ],
+        },
+      },
+    };
+    const hub = await fixture([], catalog);
+    const client = new AntigravityClient({
+      logger: pino({ enabled: false }),
+      openHub: async () => ({ rpc: hub.rpc, close: async () => undefined }),
+    });
+    releases.push(() => client.shutdown());
+    const config = { provider: "antigravity", cwd: "/workspace", model: "gemini-next-test" };
+    const handle = { provider: "antigravity", sessionId: hub.id };
+    const session = await client.resumeSession(handle, config);
+    expect(await session.getRuntimeInfo()).toMatchObject({
+      model: config.model,
+      thinkingOptionId: "quick",
+    });
+    await session.setModel("gemini-next-test-slow");
+    expect(await session.getRuntimeInfo()).toMatchObject({
+      model: config.model,
+      thinkingOptionId: "slow",
+    });
+    catalog.clientModelConfigs.shift();
+    await client.fetchCatalog({ scope: "workspace", cwd: config.cwd });
+    await expect(session.startTurn("Rejected")).rejects.toThrow("slow");
+    expect(hub.sendCount).toBe(0);
+    await session.setThinkingOption("quick");
+    await session.startTurn("Retry");
+    expect(hub.calls.find(({ method }) => method === "SendUserCascadeMessage")?.body).toMatchObject(
+      { customAgentSpec: { builtinAgent: { model: 62 } } },
+    );
+    hub.complete();
+  });
+
+  it("takes roles from the Hub independently of effort grouping and clears a resumed executor", async () => {
+    const planner = { ...model, modelId: "planner", label: "Planner" };
+    const worker = { modelId: "worker", label: "Worker", modelOrAlias: { model: 12 } };
+    const hub = await fixture(
+      [],
+      { clientModelConfigs: [planner, worker] },
+      {
+        orchestrators: ["planner"],
+        executors: ["worker"],
+      },
+    );
+    const client = new AntigravityClient({
+      logger: pino({ enabled: false }),
+      openHub: async () => ({ rpc: hub.rpc, close: async () => undefined }),
+    });
+    releases.push(() => client.shutdown());
+    const config = { provider: "antigravity", cwd: "/workspace", model: "planner" };
+    const controls = await client.listControls({
+      ...config,
+      providerOptions: { orchestrator: true },
+    });
+    expect(controls.controls.map((control) => control.key)).toEqual([
+      "orchestrator",
+      "executionModel",
+    ]);
+    const catalog = new AntigravityModels(
+      ModelResponse.parse({ clientModelConfigs: [planner, worker] }),
+    );
+    expect(catalog.draftControls(config).controls).toEqual([]);
+    const base = {
+      builtinAgent: {
+        defaultAgent: { planExecute: true },
+        cascadeConfig: { plannerConfig: { planExecuteConfig: { executionModel: 12 } } },
+      },
+    };
+    const direct = sessionSpec(base, config, undefined, [], catalog.select(config));
+    expect(direct).toMatchObject({ builtinAgent: { defaultAgent: { planExecute: false } } });
+    expect(JSON.stringify(direct)).not.toContain("planExecuteConfig");
+  });
+
+  it("maps native planner and executor roles, independent efforts and the switch through turns and steers", async () => {
+    const catalog = modelCatalog();
+    const hub = await fixture(
+      [],
+      {
+        ...catalog,
+        clientModelConfigs: [
+          ...catalog.clientModelConfigs,
+          {
+            modelId: "gemini-pro-orchestrator-neon",
+            label: "Orchestrator (Neon)",
+            modelOrAlias: { model: "PRESET" },
+          },
+          {
+            modelId: "gemini-pro-orchestrator-argon",
+            label: "Orchestrator (Argon)",
+            modelOrAlias: { model: "ARGON" },
+          },
+        ],
+      },
+      {
+        orchestrators: ["gemini-4-neon", "claude-opus-5-5", "unknown-planner"],
+        executors: ["missing-executor", "gemini-4-neon", "claude-opus-5-5"],
+      },
+    );
+    const client = new AntigravityClient({
+      logger: pino({ enabled: false }),
+      openHub: async () => ({ rpc: hub.rpc, close: async () => undefined }),
+    });
+    releases.push(() => client.shutdown());
+    const config = { provider: "antigravity", cwd: "/workspace", model: "gemini-4-neon" };
+    const { models } = await client.fetchCatalog({ scope: "workspace", cwd: config.cwd });
+    expect(models.map((entry) => entry.id)).toEqual([
+      "gemini-4-neon",
+      "claude-opus-5-5",
+      "special-high",
+      "gemini-pro-orchestrator-argon",
+    ]);
+    expect(await client.listControls(config)).toMatchObject({
+      controls: [{ type: "toggle", key: "orchestrator", label: "Orchestrator" }],
+      options: { orchestrator: false },
+    });
+    expect(
+      await client.listControls({
+        ...config,
+        model: "special-high",
+        providerOptions: { orchestrator: true, executionModel: "gemini-4-neon" },
+      }),
+    ).toEqual({ controls: [], options: {} });
+    expect(hub.calls.map(({ method }) => method)).toEqual([
+      "GetCascadeModelConfigData",
+      "GetMendelFlags",
+    ]);
+    const session = await client.resumeSession(
+      { provider: "antigravity", sessionId: hub.id },
+      { ...config, model: "gemini-pro-orchestrator-neon" },
+    );
+    expect(session.openOptionsPatch).toEqual({ orchestrator: true });
+    expect(session.controls).toMatchObject([
+      { key: "orchestrator" },
+      {
+        key: "executionModel",
+        choices: [{ value: "gemini-4-neon" }, { value: "claude-opus-5-5" }],
+      },
+      {
+        key: "executionEffort.gemini-4-neon",
+        choices: [{ value: "low" }, { value: "high" }, { value: "xhigh" }],
+      },
+    ]);
+    const changes: AgentStreamEvent[] = [];
+    const stop = session.subscribe((event) => changes.push(event));
+    await session.setModel(config.model);
+    stop();
+    expect(changes).toContainEqual({
+      type: "options_changed",
+      provider: "antigravity",
+      patch: { orchestrator: true },
+    });
+    await session.applyOptions({ "executionEffort.gemini-4-neon": "low" });
+    await session.setThinkingOption("xhigh");
+    expect(await session.getRuntimeInfo()).toMatchObject({
+      model: config.model,
+      thinkingOptionId: "xhigh",
+    });
+    const turn = await session.startTurn("Start");
+    await session.applyOptions({ executionModel: "claude-opus-5-5" });
+    expect(session.controls?.[2]).toMatchObject({
+      key: "executionEffort.claude-opus-5-5",
+      defaultValue: "medium",
+      choices: [{ value: "low" }, { value: "medium" }],
+    });
+    await expect(
+      session.applyOptions({ "executionEffort.claude-opus-5-5": "xhigh" }),
+    ).rejects.toThrow("xhigh");
+    await expect(session.applyOptions({ executionModel: "special-high" })).rejects.toThrow(
+      "executor",
+    );
+    await session.steerActiveTurn("New executor", { expectedTurnId: turn.turnId });
+    await session.setModel("claude-opus-5-5");
+    await session.applyOptions({
+      executionModel: "gemini-4-neon",
+      "executionEffort.gemini-4-neon": "high",
+    });
+    await session.steerActiveTurn("New planner", { expectedTurnId: turn.turnId });
+    await session.applyOptions({ orchestrator: false });
+    expect(session.controls).toMatchObject([{ key: "orchestrator" }]);
+    await session.steerActiveTurn("Direct", { expectedTurnId: turn.turnId });
+    await session.setModel("special-high");
+    expect(session.controls).toEqual([]);
+    await expect(session.applyOptions({ orchestrator: true })).rejects.toThrow("Orchestrator");
+    const sent = hub.calls
+      .filter(({ method }) => method === "SendUserCascadeMessage")
+      .map(({ body }) => body);
+    const expected = [
+      [37, 23],
+      [37, 94],
+      [94, 42],
+      [94, null],
+    ];
+    expect(sent).toMatchObject(
+      expected.map(([planModel, executionModel]) => {
+        const plannerConfig = {
+          planModel,
+          ...(executionModel ? { planExecuteConfig: { executionModel } } : {}),
+        };
+        return {
+          customAgentSpec: {
+            builtinAgent: {
+              defaultAgent: { planExecute: !!executionModel },
+              model: planModel,
+              cascadeConfig: { plannerConfig },
+            },
+          },
+          cascadeConfig: { plannerConfig },
+        };
+      }),
+    );
+    expect(JSON.stringify(sent.at(-1))).not.toContain("planExecuteConfig");
+    hub.complete();
+  });
+
   it("recovers an existing Hub title from the initial subscription snapshot before any reply", async () => {
     const hub = await fixture([user("First message")]);
     const client = new AntigravityClient({

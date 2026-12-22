@@ -1022,9 +1022,22 @@ const AgentRuntimeInfoSchema: z.ZodType<AgentRuntimeInfo> = z.object({
   extra: z.record(z.string(), z.unknown()).optional(),
 });
 
+export const PersistentTurnSchema = z.object({
+  budget: z
+    .object({
+      durationMs: z.number(),
+      estimatedDeadlineAtMs: z.number(),
+      refreshIntervalMs: z.number().optional(),
+    })
+    .optional(),
+  restingUntilMs: z.number().optional(),
+});
+export type PersistentTurn = z.infer<typeof PersistentTurnSchema>;
+
 const AgentActiveTurnPayloadSchema = z.object({
   turnId: z.string(),
   startedAt: z.string().nullable(),
+  persistent: PersistentTurnSchema.optional(),
 });
 
 export const AgentBackgroundWorkSummarySchema = z.object({

@@ -8,6 +8,7 @@ import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { ComposerControls, type ComposerControlItem } from "./composer-control";
 import { useAgentControlItems } from "./control-items";
 import { resolveComposerControlPresentation } from "./layout";
+import { resolveAgentModelSelection } from "./utils";
 
 beforeEach(() => vi.stubGlobal("React", React));
 afterEach(cleanup);
@@ -197,6 +198,82 @@ describe("provider option controls", () => {
     return <Controls items={items.features} surface="toolbar" toast={TOAST} />;
   }
   const TOAST = createToast();
+
+  it("keeps the AGY planner effort visible when choosing an executor", () => {
+    function AntigravityControls() {
+      const [options, setOptions] = React.useState<Record<string, unknown>>({});
+      const selection = resolveAgentModelSelection({
+        models: [
+          {
+            provider: "antigravity",
+            id: "neon",
+            label: "Neon",
+            metadata: { orchestratorModelId: "gemini-pro-orchestrator-neon" },
+            thinkingOptions: [
+              { id: "low", label: "Low" },
+              { id: "high", label: "High" },
+            ],
+          },
+        ],
+        configuredModelId: "neon",
+        runtimeModelId: null,
+        explicitThinkingOptionId: "high",
+        runtimeThinkingOptionId: null,
+        options,
+      });
+      const items = useAgentControlItems({
+        surface: "toolbar",
+        presentation: resolveComposerControlPresentation("full"),
+        thinking: selection.thinkingOptions
+          ? {
+              options: selection.thinkingOptions,
+              selectedId: selection.selectedThinkingId ?? undefined,
+              displayLabel: selection.displayThinking,
+              onSelect: ignoreOption,
+            }
+          : null,
+        optionControls: {
+          controls: [
+            { type: "toggle", key: "orchestrator", label: "Orchestrator", icon: "Network" },
+            ...(selection.orchestrating
+              ? [
+                  {
+                    type: "select" as const,
+                    key: "executionModel",
+                    label: "Executor",
+                    choices: [{ value: "hydrogen", label: "Hydrogen" }],
+                    defaultValue: "hydrogen",
+                  },
+                  {
+                    type: "select" as const,
+                    key: "executionEffort.hydrogen",
+                    label: "Executor effort",
+                    choices: [{ value: "low", label: "Low" }],
+                    defaultValue: "low",
+                  },
+                ]
+              : []),
+          ],
+          options,
+          onSetOption: (key, value) => setOptions({ [key]: value }),
+        },
+      });
+      return (
+        <Controls items={[...items.thinking, ...items.features]} surface="toolbar" toast={TOAST} />
+      );
+    }
+    render(<AntigravityControls />);
+    expect(screen.getByTestId("agent-thinking-selector").textContent).toContain("High");
+    fireEvent.click(screen.getByRole("button", { name: "Orchestrator: Off" }));
+    expect(screen.getByTestId("agent-thinking-selector").textContent).toContain("High");
+    expect(screen.getByTestId("agent-feature-executionModel").textContent).toContain("Hydrogen");
+    expect(screen.getByTestId("agent-feature-executionEffort.hydrogen").textContent).toContain(
+      "Low",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Orchestrator: On" }));
+    expect(screen.queryByTestId("agent-feature-executionModel")).toBeNull();
+    expect(screen.getByTestId("agent-thinking-selector").textContent).toContain("High");
+  });
 
   function recordWrites(writes: Array<[string, unknown]>) {
     return (key: string, value: unknown) => void writes.push([key, value]);

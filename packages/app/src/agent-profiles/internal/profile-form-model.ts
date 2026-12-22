@@ -9,7 +9,11 @@ import type {
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { withoutLostControls } from "@/agent-controls/lost-controls";
 import { formatAgentModeLabel, formatThinkingOptionLabel } from "@/agent-controls/labels";
-import { filterSelectableModels } from "@/provider-selection/model-catalog";
+import {
+  filterSelectableModels,
+  findModelByReference,
+  thinkingFromModelAlias,
+} from "@/provider-selection/model-catalog";
 
 /**
  * The persisted profile minus the id; the list owns identity.
@@ -366,10 +370,13 @@ function seedSelections(
     modes: readonly AgentMode[];
   },
 ): AgentProfileFormState {
-  const modelId = next.modelId || defaultModelId(input.models);
+  const reference = next.modelId || defaultModelId(input.models);
+  const model = findModelByReference(input.models, reference);
+  const aliasThinking = thinkingFromModelAlias(model, reference);
+  const aliasOrchestrator = model?.metadata?.orchestratorModelId === reference;
+  const modelId = model && (aliasThinking || aliasOrchestrator) ? model.id : reference;
   const modeId = next.modeId || defaultModeId(input.entry, input.modes);
-  const thinkingOptionId =
-    next.thinkingOptionId || defaultThinkingOptionId(resolveEffectiveModel(input.models, modelId));
+  const thinkingOptionId = next.thinkingOptionId || aliasThinking || defaultThinkingOptionId(model);
   if (
     modelId === next.modelId &&
     modeId === next.modeId &&
@@ -377,7 +384,8 @@ function seedSelections(
   ) {
     return next;
   }
-  return { ...next, modelId, modeId, thinkingOptionId };
+  const options = aliasOrchestrator ? { orchestrator: true, ...next.options } : next.options;
+  return { ...next, modelId, modeId, thinkingOptionId, options };
 }
 
 /**

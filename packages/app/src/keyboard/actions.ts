@@ -19,6 +19,7 @@ export type MessageInputKeyboardActionKind =
   | "effort-cycle";
 
 export type KeyboardActionId =
+  | "agent.boss-key"
   | "agent.interrupt"
   | "agent.new"
   | "workspace.tab.menu.open"

@@ -10,17 +10,24 @@ const ultra = {
 const models = [
   { id: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", isDefault: true, serviceTiers: [fast, ultra] },
   { id: "gpt-6-sol", displayName: "GPT-6 Sol", serviceTiers: [fast] },
+  { id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra" },
 ].map((model) =>
   Object.assign(model, {
     model: model.id,
     defaultReasoningEffort: "medium",
-    supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "Medium" }],
+    supportedReasoningEfforts: [
+      { reasoningEffort: "medium", description: "Medium" },
+      ...(model.id === "gpt-6.3-astra"
+        ? [{ reasoningEffort: "persistent", description: "Persistent" }]
+        : []),
+    ],
   }),
 );
 
 function send(message) {
   process.stdout.write(JSON.stringify(message) + "\n");
 }
+let sleep;
 function respond(method, params) {
   switch (method) {
     case "initialize":
@@ -42,6 +49,19 @@ function respond(method, params) {
       return { thread: { id: params.threadId } };
     case "thread/read":
       return { thread: { id: params.threadId, turns: [] } };
+    case "turn/steer": {
+      if (!sleep || sleep.turnId !== params.expectedTurnId)
+        throw new Error("Expected a sleeping turn");
+      send({ method: "item/completed", params: { ...sleep, completedAtMs: Date.now() } });
+      sleep = undefined;
+      return { turnId: params.expectedTurnId };
+    }
+    case "turn/interrupt":
+      send({
+        method: "turn/completed",
+        params: { threadId: params.threadId, turn: { id: params.turnId, status: "interrupted" } },
+      });
+      return {};
     case "turn/start": {
       const turnId = randomUUID();
       setTimeout(() => {
@@ -49,6 +69,16 @@ function respond(method, params) {
           method: "turn/started",
           params: { threadId: params.threadId, turn: { id: turnId } },
         });
+        if (params.effort === "persistent") {
+          sleep = {
+            threadId: params.threadId,
+            turnId,
+            startedAtMs: Date.now(),
+            item: { id: randomUUID(), type: "sleep", durationMs: 600_000 },
+          };
+          send({ method: "item/started", params: sleep });
+          return;
+        }
         send({
           method: "item/completed",
           params: {

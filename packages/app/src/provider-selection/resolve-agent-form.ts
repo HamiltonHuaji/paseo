@@ -9,7 +9,7 @@ import {
   type FormPreferences,
   type ProviderPreferences,
 } from "@/hooks/use-form-preferences";
-import { findModelByReference } from "./model-catalog";
+import { findModelByReference, thinkingFromModelAlias } from "./model-catalog";
 
 export interface FormInitialValues {
   provider?: AgentProvider;
@@ -146,7 +146,10 @@ function resolveCanonicalModelId(
 ): string {
   const normalizedModelId = normalizeSelectedModelId(modelId);
   if (!normalizedModelId || !availableModels) return normalizedModelId;
-  return findModelByReference(availableModels, normalizedModelId)?.id ?? "";
+  const model = findModelByReference(availableModels, normalizedModelId);
+  // Keep the native reference until the daemon has resolved its implicit toggle.
+  if (model?.metadata?.orchestratorModelId === normalizedModelId) return normalizedModelId;
+  return model?.id ?? "";
 }
 
 export function resolveEffectiveModel(
@@ -371,6 +374,12 @@ function resolveThinkingOption(input: {
     modelId,
   });
   if (initialThinkingOptionId.length > 0) return initialThinkingOptionId;
+  const reference = initialValues?.model || providerPrefs?.model;
+  const aliasThinking = thinkingFromModelAlias(
+    resolveEffectiveModel(availableModels, modelId),
+    reference,
+  );
+  if (aliasThinking) return aliasThinking;
   if (preferredThinking.length > 0) return preferredThinking;
   return "";
 }
@@ -573,6 +582,10 @@ function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) 
   }
   const nextThinkingOptionId =
     action.thinkingOptionId ||
+    thinkingFromModelAlias(
+      resolveEffectiveModel(action.providerModels, nextModelId),
+      preferredModelId,
+    ) ||
     pickNextThinkingOptionForProvider({
       providerModels: action.providerModels,
       providerPrefs: action.providerPrefs,

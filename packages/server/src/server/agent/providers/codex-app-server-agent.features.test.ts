@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
@@ -16,6 +16,7 @@ import type {
   AgentStreamEvent,
 } from "../agent-sdk-types.js";
 import { CodexAppServerAgentSession } from "./codex-app-server-agent.js";
+import { CodexPersistentTurn } from "./codex/persistent-turn.js";
 import {
   createFakeCodexAppServer,
   waitForNextTimelineItem,
@@ -255,6 +256,93 @@ describe("Codex MCP startup logging", () => {
 });
 
 describe("Codex app-server provider controls", () => {
+  test("uses the session catalog and estimates renewal only on active model work", async ({
+    onTestFinished,
+  }) => {
+    const home = mkdtempSync(join(tmpdir(), "persistent-budget-"));
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+    writeFileSync(
+      join(home, "models_cache.json"),
+      JSON.stringify({
+        models: [
+          {
+            slug: "astra",
+            model_messages: {
+              persistent_turn_budget: {
+                budget_seconds: 60,
+                refresh_interval_seconds: 30,
+              },
+            },
+          },
+        ],
+      }),
+    );
+    const publish = vi.fn();
+    const clock = new CodexPersistentTurn(home, "astra", publish);
+    await clock.start("one", 1000);
+    expect(publish).toHaveBeenLastCalledWith({
+      budget: { durationMs: 60000, estimatedDeadlineAtMs: 61000, refreshIntervalMs: 30000 },
+    });
+    const item = { id: "a", durationMs: 50000 };
+    clock.observeSleep({ kind: "item_started", turnId: "one", item, startedAtMs: 2000 });
+    clock.observeUsage("one", 32000);
+    clock.observeSleep({ kind: "item_completed", turnId: "one", item: { id: "stale" } });
+    clock.observeSleep({ kind: "item_completed", turnId: "old", item });
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ restingUntilMs: 52000 }));
+    clock.observeSleep({ kind: "item_completed", turnId: "one", item });
+    clock.observeUsage("old", 35000);
+    clock.observeUsage("one", 35000);
+    expect(publish).toHaveBeenCalledTimes(4);
+    expect(publish).toHaveBeenLastCalledWith({
+      budget: { durationMs: 60000, estimatedDeadlineAtMs: 95000, refreshIntervalMs: 30000 },
+    });
+    const unknown = new CodexPersistentTurn(home, "other", publish);
+    await unknown.start("two", 1000);
+    expect(publish).toHaveBeenLastCalledWith({ budget: undefined });
+  });
+
+  test("captures Persistent at turn start and accepts native sleep events after the user changes effort", async () => {
+    const { session, appServer } = await createConnectedSession(
+      { model: "test-astra", thinkingOptionId: "persistent" },
+      {
+        models: [
+          {
+            id: "test-astra",
+            supportedReasoningEfforts: [
+              { reasoningEffort: "persistent" },
+              { reasoningEffort: "medium" },
+            ],
+          },
+        ],
+      },
+    );
+    try {
+      await session.startTurn("Wait");
+      const start = await appServer.waitForTurnStart();
+      expect(start.effort).toBe("persistent");
+      const threadId = String(start.threadId);
+      const turnId = "native-turn";
+      const clock = waitForNextEvent(session, "persistent_turn_updated");
+      appServer.startsTurn({ threadId, turnId });
+      await clock;
+      await session.setThinkingOption?.("medium");
+      const sleep = { threadId, turnId, item: { type: "sleep", id: "sleep-1", durationMs: 5000 } };
+      const rest = waitForNextEvent(session, "persistent_turn_updated");
+      appServer.child.stdout.write(
+        JSON.stringify({ method: "item/started", params: { ...sleep, startedAtMs: 10000 } }) + "\n",
+      );
+      expect((await rest).persistent.restingUntilMs).toBe(15000);
+      const wake = waitForNextEvent(session, "persistent_turn_updated");
+      appServer.child.stdout.write(
+        JSON.stringify({ method: "item/completed", params: sleep }) + "\n",
+      );
+      expect((await wake).persistent.restingUntilMs).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
   test("GPT-6.1 Sol offers catalog speed tiers and sends Ultrafast", async () => {
     const { session, appServer } = await createConnectedSession(
       { model: "gpt-6.1-sol" },

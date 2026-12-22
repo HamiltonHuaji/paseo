@@ -24,6 +24,7 @@ export type ShortcutCallbackName = "toggle-agent-list" | "toggle-both-sidebars" 
 
 export type ShortcutAction =
   | { kind: "none" }
+  | { kind: "boss-key" }
   | { kind: "dispatch"; action: KeyboardActionDefinition }
   | { kind: "navigate-workspace"; serverId: string; workspaceId: string }
   | { kind: "navigate-last-workspace" }
@@ -196,6 +197,8 @@ export function routeKeyboardShortcut(
   }
 
   switch (input.action) {
+    case "agent.boss-key":
+      return { kind: "boss-key" };
     case "workspace.tab.navigate.index":
       return routeWorkspaceTabNavigateIndex(input.payload);
     case "workspace.tab.navigate.relative":

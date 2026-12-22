@@ -20,6 +20,9 @@ export function getAttachmentKey(attachment: WorkspaceComposerAttachment): strin
       id: attachment.id,
     });
   }
+  if (attachment.kind === "visualization") {
+    return JSON.stringify([attachment.kind, attachment.id, attachment.attachment.text]);
+  }
   if (attachment.kind === "chat_history") {
     return JSON.stringify({
       kind: attachment.kind,
@@ -59,6 +62,7 @@ function isSentContextAttachment(
   return (
     attachment.kind === "browser_element" ||
     attachment.kind === "chat_history" ||
+    attachment.kind === "visualization" ||
     isPullRequestContextAttachment(attachment)
   );
 }

@@ -52,6 +52,7 @@ import {
   type ToastState,
 } from "@/components/toast-host";
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
+import { visualizationScope } from "@/visualize/selection";
 import { useWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
@@ -1692,8 +1693,8 @@ function ActiveAgentComposer({
     workspaceId,
   });
   const attachmentScopeKeys = useMemo(
-    () => [workspaceAttachmentScopeKey],
-    [workspaceAttachmentScopeKey],
+    () => [workspaceAttachmentScopeKey, visualizationScope(serverId, agentId)],
+    [workspaceAttachmentScopeKey, serverId, agentId],
   );
   const handleOpenWorkspaceAttachment = useCallback(
     (attachment: WorkspaceComposerAttachment) => {

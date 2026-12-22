@@ -1,3 +1,5 @@
+import { stageSelection, visualizationScope, visualizationAttachment } from "@/visualize/selection";
+import { splitComposerAttachmentsForSubmit } from "./submit";
 import { describe, expect, it } from "vitest";
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import {
@@ -69,4 +71,36 @@ describe("workspace composer attachment cleanup", () => {
 
     expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey]).toBeUndefined();
   });
+});
+
+it("attaches only the current public selection to its chat and retains edits made during a send", () => {
+  resetWorkspaceAttachmentsStore();
+  const scope = visualizationScope("server", "agent");
+  const target = { scope, id: "demo", path: "/demo.html", title: "Demo" };
+  const selected = () => useWorkspaceAttachmentsStore.getState().attachmentsByScope[scope] ?? [];
+  stageSelection(target, { modelContent: { x: 1 }, privateContent: "secret" });
+  const first = selected();
+  expect(first).toHaveLength(1);
+  stageSelection(target, { modelContent: { x: 2 }, privateContent: "secret" });
+  removeSentContextAttachments(first);
+  expect(selected()).toHaveLength(1);
+  const wire = splitComposerAttachmentsForSubmit([...selected()]);
+  expect(wire.attachments[0]).toMatchObject({
+    type: "text",
+    text: expect.stringContaining('"x":2'),
+  });
+  expect(JSON.stringify(wire)).not.toContain("secret");
+  stageSelection(
+    { ...target, scope: visualizationScope("server", "other") },
+    { modelContent: false, privateContent: null },
+  );
+  stageSelection(
+    { ...target, scope: visualizationScope("other", "agent") },
+    { modelContent: 0, privateContent: null },
+  );
+  stageSelection(target, { modelContent: null, privateContent: "keep local" });
+  expect(selected()).toEqual([]);
+  expect(Object.keys(useWorkspaceAttachmentsStore.getState().attachmentsByScope)).toHaveLength(2);
+  expect(visualizationAttachment(target, null).attachment.text).toContain("/demo.html");
+  resetWorkspaceAttachmentsStore();
 });

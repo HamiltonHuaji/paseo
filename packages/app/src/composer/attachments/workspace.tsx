@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
+import { Text } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { useTranslation } from "react-i18next";
 import type {
   ComposerAttachment,
@@ -55,6 +58,7 @@ function getOpenAccessibilityLabel(
   attachment: WorkspaceComposerAttachment,
   t: ReturnType<typeof useTranslation>["t"],
 ): string {
+  if (attachment.kind === "visualization") return t("message.visualize.selection");
   if (attachment.kind === "browser_element") {
     return t("composer.attachments.openBrowserElement");
   }
@@ -74,6 +78,9 @@ function getRemoveAccessibilityLabel(
   if (attachment.kind === "browser_element") {
     return t("composer.attachments.removeBrowserElement");
   }
+  if (attachment.kind === "visualization") {
+    return t("message.visualize.remove");
+  }
   if (isPullRequestContextAttachment(attachment)) {
     return "Remove context attachment";
   }
@@ -86,6 +93,9 @@ function getRemoveAccessibilityLabel(
 function getPillTestID(attachment: WorkspaceComposerAttachment): string {
   if (attachment.kind === "chat_history") {
     return "composer-chat-history-attachment-pill";
+  }
+  if (attachment.kind === "visualization") {
+    return "composer-visualization-attachment-pill";
   }
   return "composer-review-attachment-pill";
 }
@@ -168,6 +178,7 @@ function useWorkspaceAttachmentBinding({
         if (
           selected.kind === "browser_element" ||
           selected.kind === "chat_history" ||
+          selected.kind === "visualization" ||
           isPullRequestContextAttachment(selected)
         ) {
           const selectedKey = getAttachmentKey(selected);
@@ -255,23 +266,39 @@ function WorkspaceAttachmentPill({
 }: WorkspaceAttachmentPillProps) {
   const { t } = useTranslation();
   const content = getWorkspaceAttachmentPillContent(attachment, t);
+  const [showSelection, setShowSelection] = useState(false);
+  const closeSelection = useCallback(() => setShowSelection(false), []);
+  const selectionHeader = useMemo(() => ({ title: t("message.visualize.selection") }), [t]);
   const handleOpen = useCallback(() => {
+    if (attachment.kind === "visualization") {
+      setShowSelection(true);
+      return;
+    }
     onOpen(attachment);
   }, [onOpen, attachment]);
   const handleRemove = useCallback(() => {
     onRemove(index);
   }, [onRemove, index]);
   return (
-    <AttachmentPill
-      testID={getPillTestID(attachment)}
-      onOpen={handleOpen}
-      onRemove={handleRemove}
-      openAccessibilityLabel={getOpenAccessibilityLabel(attachment, t)}
-      removeAccessibilityLabel={getRemoveAccessibilityLabel(attachment, t)}
-      disabled={disabled}
-    >
-      <AttachmentLabel icon={content.icon} title={content.title} subtitle={content.subtitle} />
-    </AttachmentPill>
+    <>
+      <AttachmentPill
+        testID={getPillTestID(attachment)}
+        onOpen={handleOpen}
+        onRemove={handleRemove}
+        openAccessibilityLabel={getOpenAccessibilityLabel(attachment, t)}
+        removeAccessibilityLabel={getRemoveAccessibilityLabel(attachment, t)}
+        disabled={disabled}
+      >
+        <AttachmentLabel icon={content.icon} title={content.title} subtitle={content.subtitle} />
+      </AttachmentPill>
+      {attachment.kind === "visualization" && showSelection ? (
+        <AdaptiveModalSheet visible onClose={closeSelection} header={selectionHeader}>
+          <Text style={styles.selection} selectable>
+            {attachment.attachment.text}
+          </Text>
+        </AdaptiveModalSheet>
+      ) : null}
+    </>
   );
 }
 
@@ -282,3 +309,11 @@ export const composerWorkspaceAttachment = {
   userAttachmentsOnly,
   useBinding: useWorkspaceAttachmentBinding,
 };
+
+const styles = StyleSheet.create((theme) => ({
+  selection: {
+    fontFamily: theme.fontFamily.mono,
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.code,
+  },
+}));

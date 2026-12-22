@@ -1,4 +1,8 @@
-import type { AgentMode, AgentModelDefinition } from "@getpaseo/protocol/agent-types";
+import type {
+  AgentMode,
+  AgentModelDefinition,
+  ProviderOptions,
+} from "@getpaseo/protocol/agent-types";
 import { useShallow } from "zustand/shallow";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
 import { formatTokenCount } from "@/components/context-window-meter.utils";
@@ -10,6 +14,7 @@ export interface AgentFactsInput {
   models: AgentModelDefinition[] | null;
   runtimeModelId: string | null | undefined;
   configuredModelId: string | null | undefined;
+  options?: ProviderOptions;
   runtimeThinkingOptionId: string | null | undefined;
   explicitThinkingOptionId: string | null | undefined;
   availableModes: AgentMode[];
@@ -28,6 +33,7 @@ export function buildAgentFactsLine(input: AgentFactsInput): string | null {
   if (!hasModel) return null;
   const selection = resolveAgentModelSelection(input);
   const parts = [selection.displayModel];
+  if (selection.orchestrating) parts.push("Orchestrator");
   if (selection.selectedThinkingId) parts.push(selection.displayThinking);
   const mode = resolveModeLabel(input.availableModes, input.currentModeId);
   if (mode) parts.push(mode);
@@ -47,6 +53,7 @@ export function useAgentFactsLine(serverId: string, agentId: string): string | n
             cwd: current.cwd,
             runtimeModelId: current.runtimeInfo?.model ?? null,
             configuredModelId: current.model ?? null,
+            options: current.options,
             runtimeThinkingOptionId: current.runtimeInfo?.thinkingOptionId ?? null,
             explicitThinkingOptionId: current.thinkingOptionId ?? null,
             availableModes: current.availableModes,

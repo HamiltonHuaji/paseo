@@ -59,6 +59,7 @@ import {
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Animated from "react-native-reanimated";
 import { useTranslation } from "react-i18next";
+import { BossKeyMenuItem } from "./boss-key-menu-item";
 import { SortableInlineList } from "@/components/sortable-inline-list";
 import type {
   DraggableListDragHandleProps,
@@ -1059,6 +1060,11 @@ function TabChip({
         >
           {menuEntries.map((entry) => {
             if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
+            if (entry.kind === "boss-key") {
+              return (
+                <BossKeyMenuItem key={entry.key} target={entry.target} testID={entry.testID} />
+              );
+            }
             if (entry.kind === "file-panel-open-with") {
               return <Fragment key={entry.key}>{openWith.trigger}</Fragment>;
             }
@@ -2213,6 +2219,7 @@ function ResolvedDesktopTabChip({
     () =>
       buildWorkspaceDesktopTabActions({
         serverId,
+        workspaceId,
         orientation,
         onMoveTabToStart,
         onMoveTabToEnd,
@@ -2234,6 +2241,7 @@ function ResolvedDesktopTabChip({
       }),
     [
       serverId,
+      workspaceId,
       orientation,
       onMoveTabToStart,
       onMoveTabToEnd,

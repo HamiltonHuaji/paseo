@@ -1,12 +1,16 @@
+import type { PersistentTurn } from "@getpaseo/protocol/messages";
+
 export interface ActiveTurnIdentity {
   turnId: string | null;
   startedAt: Date | null;
+  persistent?: PersistentTurn;
 }
 
 export type TurnLiveness =
   | { phase: "idle"; cancellationRequestId: number | null }
   | {
       phase: "open";
+      persistent?: PersistentTurn;
       turnId: string | null;
       startedAt: Date | null;
       cancellationRequestId: number | null;
@@ -48,6 +52,7 @@ export function applyTurnLivenessTransition(
 }
 
 export interface TurnPresentation {
+  persistent?: PersistentTurn;
   isActive: boolean;
   isCancelling: boolean;
   startedAt: Date | null;
@@ -73,6 +78,7 @@ export function resolveTurnPresentation(
       isActive: true,
       isCancelling: liveness.cancellationRequestId !== null,
       startedAt: liveness.startedAt,
+      ...(liveness.persistent ? { persistent: liveness.persistent } : {}),
       turnId: liveness.turnId,
     };
   }
@@ -112,14 +118,21 @@ function closeTurn(current: TurnLiveness, turnId: string | null): TurnLiveness {
   return targetsDifferentIdentifiedTurn ? current : TURN_LIVENESS_IDLE;
 }
 
-function openTurn(current: TurnLiveness, activeTurn: ActiveTurnIdentity): TurnLiveness {
+function openTurn(
+  current: TurnLiveness,
+  activeTurn: ActiveTurnIdentity,
+  fromStream: boolean,
+): TurnLiveness {
   // COMPAT(agentTurnIdentity): added in v0.2.6, remove after 2027-01-31 once daemon floor >= v0.2.6.
   const sameTurn =
     current.phase === "open" &&
     ((activeTurn.turnId !== null && current.turnId === activeTurn.turnId) ||
       (activeTurn.turnId === null && current.turnId === null));
+  // Stream open carries only identity and can race the more complete agent snapshot.
+  const persistent = sameTurn && fromStream ? current.persistent : activeTurn.persistent;
   return {
     phase: "open",
+    ...(persistent ? { persistent } : {}),
     turnId: activeTurn.turnId,
     startedAt: sameTurn ? (current.startedAt ?? activeTurn.startedAt) : activeTurn.startedAt,
     cancellationRequestId:
@@ -149,5 +162,5 @@ export function reduceTurnLiveness(
 
   const activeTurn = transition.type === "snapshot" ? transition.activeTurn : transition.turn;
   if (!activeTurn) return TURN_LIVENESS_IDLE;
-  return openTurn(current, activeTurn);
+  return openTurn(current, activeTurn, transition.type === "stream_open");
 }

@@ -12,6 +12,7 @@ import type {
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type {
   AgentAttachment,
+  PersistentTurn,
   ProviderInstallationInspection,
   UsageReport,
 } from "@getpaseo/protocol/messages";
@@ -449,6 +450,13 @@ export type AgentStreamEvent =
   | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
   /** Full replacement of the metrics shown for the session. An empty list clears them. */
   | { type: "session_metrics_updated"; provider: AgentProvider; metrics: AgentMetric[] }
+  /** Snapshot-only. Never replay a live wait as conversation history. */
+  | {
+      type: "persistent_turn_updated";
+      provider: AgentProvider;
+      turnId?: string;
+      persistent: PersistentTurn;
+    }
   | {
       type: "mode_changed";
       provider: AgentProvider;

@@ -1,4 +1,10 @@
-import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+import { AgentOptionToggleControlSchema } from "@getpaseo/protocol/messages";
+import { isOrchestratorActive, thinkingFromModelAlias } from "@/provider-selection/model-catalog";
+import type {
+  AgentModelDefinition,
+  ProviderOptions,
+  ProviderSnapshotEntry,
+} from "@getpaseo/protocol/agent-types";
 import { i18n } from "@/i18n/i18next";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import {
@@ -48,6 +54,7 @@ export function getFeatureHighlightColor(featureId: string): FeatureHighlightCol
       return "yellow";
     case "auto_accept":
       return "green";
+    case "orchestrator":
     case "ultracode":
       return "purple";
     case PLAN_MODE_FEATURE_ID:
@@ -159,10 +166,21 @@ function resolveThinkingDisplay(
   return unknownThinkingLabel;
 }
 
+// Older stored agents have no controls until they run. Use the Hub catalogue
+// to draw the same switch without opening the conversation.
+export function catalogOrchestratorControl(model: AgentModelDefinition | null, active: boolean) {
+  const control = model?.metadata?.orchestratorControl;
+  if (!control) return null;
+  const result = AgentOptionToggleControlSchema.safeParse(control);
+  if (!result.success || result.data.key !== "orchestrator") return null;
+  return { ...result.data, defaultValue: active };
+}
+
 export function resolveAgentModelSelection(input: {
   models: AgentModelDefinition[] | null;
   runtimeModelId: string | null | undefined;
   configuredModelId: string | null | undefined;
+  options?: ProviderOptions;
   runtimeThinkingOptionId: string | null | undefined;
   explicitThinkingOptionId: string | null | undefined;
 }) {
@@ -192,10 +210,15 @@ export function resolveAgentModelSelection(input: {
     i18n.t("agentControls.model.unknown"),
   );
 
+  const storedAlias =
+    normalizedConfiguredModelId && selectedModel?.aliases?.includes(normalizedConfiguredModelId);
+  const reference =
+    storedAlias || !runtimeSelectedModel ? normalizedConfiguredModelId : normalizedRuntimeModelId;
+  const orchestrating = isOrchestratorActive(selectedModel, input.options, reference);
   const thinkingOptions = selectedModel?.thinkingOptions ?? null;
   const resolvedThinkingId = resolveThinkingId(
     runtimeThinkingOptionId,
-    explicitThinkingOptionId,
+    explicitThinkingOptionId ?? thinkingFromModelAlias(selectedModel, reference),
     selectedModel,
   );
   const effectiveThinking = resolveEffectiveThinking(thinkingOptions, resolvedThinkingId);
@@ -208,6 +231,7 @@ export function resolveAgentModelSelection(input: {
 
   return {
     selectedModel,
+    orchestrating,
     activeModelId,
     displayModel,
     thinkingOptions,

@@ -126,6 +126,13 @@ export function getWorkspaceAttachmentPillContent(
       subtitle: getPullRequestContextSubtitle(attachment),
     };
   }
+  if (attachment.kind === "visualization") {
+    return {
+      icon: attachmentFileIcon,
+      title: attachment.attachment.title ?? "Visualize",
+      subtitle: t("message.visualize.selection"),
+    };
+  }
   if (attachment.kind === "chat_history") {
     return {
       icon: attachmentFileIcon,

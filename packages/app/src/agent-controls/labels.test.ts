@@ -22,6 +22,12 @@ describe("formatThinkingOptionLabel", () => {
     expect(formatThinkingOptionLabel({ id: "medium", label: "medium" })).toBe("Medium");
     expect(formatThinkingOptionLabel({ id: "high", label: "high" })).toBe("High");
     expect(formatThinkingOptionLabel({ id: "xhigh", label: "xhigh" })).toBe("Extra high");
+    expect(formatThinkingOptionLabel({ id: "persistent", label: "persistent" })).toBe(
+      "∞ Persistent",
+    );
+    expect(formatThinkingOptionLabel({ id: "persistent", label: "∞ Persistent" })).toBe(
+      "∞ Persistent",
+    );
   });
 
   it("sentence-cases split provider labels", () => {

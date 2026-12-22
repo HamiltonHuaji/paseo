@@ -596,8 +596,13 @@ describe("ReplicaCache", () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
     const identified = agent("identified");
+    const persistent = {
+      budget: { durationMs: 7200000, estimatedDeadlineAtMs: 1788184800000 },
+      restingUntilMs: 1788178200000,
+    };
     identified.turn = {
       phase: "open",
+      persistent,
       turnId: "turn-1",
       startedAt: new Date("2026-08-31T12:00:00.000Z"),
       cancellationRequestId: null,
@@ -621,6 +626,7 @@ describe("ReplicaCache", () => {
       status: "idle",
       turn: {
         phase: "open",
+        persistent,
         turnId: "turn-1",
         startedAt: new Date("2026-08-31T12:00:00.000Z"),
         cancellationRequestId: null,

@@ -44,10 +44,7 @@ function keepUnchangedFields(stored: Agent, incoming: Agent): Agent {
 
 function mergeSnapshotTurn(previous: Agent | undefined, incoming: Agent): Agent {
   if (!previous) return incoming;
-  const activeTurn =
-    incoming.turn.phase === "open"
-      ? { turnId: incoming.turn.turnId, startedAt: incoming.turn.startedAt }
-      : null;
+  const activeTurn = incoming.turn.phase === "open" ? incoming.turn : null;
   const turn = reduceTurnLiveness(previous.turn, { type: "snapshot", activeTurn });
   return turn === incoming.turn ? incoming : { ...incoming, turn };
 }

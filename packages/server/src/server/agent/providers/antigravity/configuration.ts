@@ -8,6 +8,7 @@ import type {
   AgentSessionConfig,
   McpServerConfig,
 } from "../../agent-sdk-types.js";
+import type { ModelSelection } from "./models.js";
 import { JsonObject, type NativeModel } from "./native-schema.js";
 
 export const CAPABILITIES: AgentCapabilityFlags = {
@@ -36,11 +37,25 @@ export function ownedServers(config: AgentSessionConfig, launch?: AgentLaunchCon
   return Object.keys({ ...config.mcpServers, ...launch?.mcpServers });
 }
 
+function applyModelSelection(
+  builtin: Record<string, unknown>,
+  planner: Record<string, unknown>,
+  { native, executor }: ModelSelection,
+) {
+  builtin.model = native.modelOrAlias?.model;
+  planner.planModel = builtin.model;
+  builtin.defaultAgent = { ...object(builtin.defaultAgent), planExecute: Boolean(executor) };
+  // A resumed input can still contain the previous executor.
+  if (executor) planner.planExecuteConfig = { executionModel: executor.modelOrAlias?.model };
+  else delete planner.planExecuteConfig;
+}
+
 export function sessionSpec(
   base: Record<string, unknown>,
   config: AgentSessionConfig,
   launch?: AgentLaunchContext,
   previousServerNames: readonly string[] = [],
+  selection?: ModelSelection,
 ): Record<string, unknown> {
   const servers = { ...config.mcpServers, ...launch?.mcpServers };
   const owned = new Set([...previousServerNames, ...Object.keys(servers)]);
@@ -57,6 +72,7 @@ export function sessionSpec(
   const builtin = object(base.builtinAgent);
   const cascade = object(builtin.cascadeConfig ?? base.cascadeConfig);
   const planner = object(cascade.plannerConfig);
+  if (selection) applyModelSelection(builtin, planner, selection);
   const customization = object(planner.customizationConfig ?? base.customizationConfig);
   const discovery = object(builtin.customizationDiscovery ?? planner.customizationDiscoveryConfig);
   const mcpDiscovery = object(discovery.mcp);
@@ -213,18 +229,23 @@ export function nativePermissionGrants(config: Record<string, unknown>): string[
     );
 }
 
-export function promptPayload(prompt: AgentPromptInput): {
+interface NativePromptPayload {
   items: Array<{ text: string }>;
-  images: Array<{ base64Data: string; mimeType: string }>;
-} {
-  const items: Array<{ text: string }> = [];
-  const images: Array<{ base64Data: string; mimeType: string }> = [];
-  if (typeof prompt === "string") return { items: [{ text: prompt }], images };
+  media: Array<{ inlineData: string; mimeType: string }>;
+}
+
+export function promptPayload(prompt: AgentPromptInput): NativePromptPayload {
+  if (typeof prompt === "string") return { items: [{ text: prompt }], media: [] };
+  const payload: NativePromptPayload = { items: [], media: [] };
   for (const block of prompt) {
-    if (block.type === "text") items.push({ text: block.text });
-    else if (block.type === "image")
-      images.push({ base64Data: block.data, mimeType: block.mimeType });
-    else throw new Error("Unsupported Antigravity attachment; attach text or an image");
+    if (block.type === "text") {
+      payload.items.push({ text: block.text });
+    } else if (block.type === "image") {
+      // The Hub accepts the deprecated images field but drops it from the native input.
+      payload.media.push({ inlineData: block.data, mimeType: block.mimeType });
+    } else {
+      throw new Error("Unsupported Antigravity attachment; attach text or an image");
+    }
   }
-  return { items, images };
+  return payload;
 }

@@ -10,6 +10,9 @@ import {
   AttachmentLabel,
   AttachmentThumbnail,
 } from "@/components/attachment-pill";
+import { splitVisualizations } from "@/visualize/reference";
+import { Visualization } from "@/visualize/widget";
+import { MarkdownBlockStack } from "@/components/markdown/block-stack";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import {
@@ -803,6 +806,9 @@ export const LiveElapsed = memo(function LiveElapsed({
 });
 
 interface AssistantMessageProps {
+  agentId: string;
+  messageId: string;
+  readOnly: boolean;
   renderFullContent?: boolean;
   occurrenceKey: string;
   message: string;
@@ -1229,6 +1235,9 @@ function NativeShimmerPeakSvg({ gradientId }: { gradientId: string }) {
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
+  agentId,
+  messageId,
+  readOnly,
   renderFullContent = false,
   occurrenceKey,
   message,
@@ -1247,6 +1256,11 @@ export const AssistantMessage = memo(function AssistantMessage({
   );
   const revealedText = useRevealedText(renderedMessage.text, phase);
   const revealedMessage = renderFullContent ? renderedMessage.text : revealedText;
+  const streaming = phase !== "complete" || revealedMessage.length < renderedMessage.text.length;
+  const parts = useMemo(
+    () => splitVisualizations(revealedMessage, streaming),
+    [revealedMessage, streaming],
+  );
   const fullMessageByteLength = useMemo(
     () => (renderedMessage.capped && phase === "complete" ? getUtf8ByteLength(message) : null),
     [message, phase, renderedMessage.capped],
@@ -1284,14 +1298,43 @@ export const AssistantMessage = memo(function AssistantMessage({
       style={assistantContainerStyle}
       onLayout={measureMessage}
     >
-      <MarkdownRenderer
-        text={revealedMessage}
-        agentCommands
-        streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
-        client={client}
-        workspaceRoot={workspaceRoot}
-        serverId={serverId}
-      />
+      {parts && serverId ? (
+        <MarkdownBlockStack>
+          {parts.map((part, i) =>
+            part.kind === "markdown" ? (
+              <MarkdownRenderer
+                key={"text-" + part.offset}
+                text={part.text}
+                agentCommands
+                streaming={streaming && i === parts.length - 1}
+                client={client}
+                workspaceRoot={workspaceRoot}
+                serverId={serverId}
+              />
+            ) : (
+              <Visualization
+                key={JSON.stringify([serverId, agentId, messageId, part.index, part.path])}
+                reference={part}
+                client={client}
+                workspaceRoot={workspaceRoot}
+                serverId={serverId}
+                agentId={agentId}
+                messageId={messageId}
+                readOnly={readOnly}
+              />
+            ),
+          )}
+        </MarkdownBlockStack>
+      ) : (
+        <MarkdownRenderer
+          text={revealedMessage}
+          agentCommands
+          streaming={streaming}
+          client={client}
+          workspaceRoot={workspaceRoot}
+          serverId={serverId}
+        />
+      )}
       {fullMessageByteLength !== null ? (
         <Text
           testID="assistant-message-capped-notice"

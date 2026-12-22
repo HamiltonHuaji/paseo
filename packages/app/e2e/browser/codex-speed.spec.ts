@@ -1,4 +1,6 @@
 import path from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { expect, test, type Page } from "../support/fixtures";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { openAgentRoute } from "../support/helpers/mock-agent";
@@ -8,6 +10,30 @@ import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 // This fixture catalog advertises Ultrafast on Sol; another model offers Fast only.
 // The real daemon discovers both through the same Codex model/list boundary.
 test.use({
+  e2eDaemonEnvironment: [
+    async ({ browserName }, provide) => {
+      const home = await mkdtemp(path.join(tmpdir(), `paseo-codex-catalog-${browserName}-`));
+      try {
+        await writeFile(
+          path.join(home, "models_cache.json"),
+          JSON.stringify({
+            models: [
+              {
+                slug: "gpt-6.3-astra",
+                model_messages: {
+                  persistent_turn_budget: { budget_seconds: 9000, refresh_interval_seconds: 3600 },
+                },
+              },
+            ],
+          }),
+        );
+        await provide({ CODEX_HOME: home, PASEO_CODEX_STORAGE: "global" });
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+    { scope: "worker" },
+  ],
   e2eDaemonConfig: {
     version: 1,
     agents: {
@@ -24,6 +50,47 @@ test.use({
       },
     },
   },
+});
+
+test("Persistent shows the host budget and follows sleep, reload, steer and stop", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  const workspace = await seedWorkspace({ repoPrefix: "codex-persistent-" });
+  try {
+    const agent = await workspace.client.createAgent({
+      provider: "codex",
+      cwd: workspace.repoPath,
+      workspaceId: workspace.workspaceId,
+      model: "gpt-6.3-astra",
+      thinkingOptionId: "persistent",
+      title: "Persistent",
+      initialPrompt: "Wait for the next update.",
+    });
+    await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: agent.id });
+    const budget = page.getByTestId("persistent-turn");
+    await expect(budget).toContainText("Resting", { timeout: 25_000 });
+    await expect(budget).toContainText("About 2h");
+    await budget.click();
+    await expect(page.getByText("Time budget 2h 30m")).toBeVisible();
+    await expect(page.getByText(/next model request after 1h/)).toBeVisible();
+    const initialCountdown = await budget.innerText();
+    await expect(budget).not.toHaveText(initialCountdown);
+    await page.screenshot({ path: testInfo.outputPath("persistent-desktop.png") });
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(budget).toContainText("Resting", { timeout: 25_000 });
+    await expect(budget).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: testInfo.outputPath("persistent-compact.png") });
+    await workspace.client.sendAgentMessage(agent.id, "Resume.", { activeTurnBehavior: "steer" });
+    await expect(budget).not.toContainText("Resting");
+    await expect(budget).toContainText("About 2h");
+    await workspace.client.cancelAgent(agent.id);
+    await expect(budget).toHaveCount(0);
+  } finally {
+    await workspace.cleanup();
+  }
 });
 
 // The Speed icon highlights any explicit tier other than Normal.

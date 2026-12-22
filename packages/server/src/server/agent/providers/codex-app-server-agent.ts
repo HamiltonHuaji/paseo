@@ -2,6 +2,7 @@ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import { CodexBackgroundInventory } from "./codex/background-inventory.js";
+import { CodexPersistentTurn } from "./codex/persistent-turn.js";
 import { withPaseoAgentCliEnvironment } from "../paseo-cli-environment.js";
 import {
   AgentTurnStartCanceledError,
@@ -2936,7 +2937,7 @@ const ThreadStartedNotificationSchema = z
 const TurnStartedNotificationSchema = z
   .object({
     threadId: z.string().optional(),
-    turn: z.object({ id: z.string() }).passthrough(),
+    turn: z.object({ id: z.string(), startedAt: z.number().nullish() }).passthrough(),
   })
   .passthrough();
 
@@ -3003,6 +3004,7 @@ const TurnDiffUpdatedNotificationSchema = z
 const ThreadTokenUsageUpdatedNotificationSchema = z
   .object({
     threadId: z.string().optional(),
+    turnId: z.string().nullish(),
     tokenUsage: z.unknown(),
   })
   .passthrough();
@@ -3019,6 +3021,7 @@ const ItemLifecycleNotificationSchema = z
   .object({
     threadId: z.string().optional(),
     turnId: z.string().optional(),
+    startedAtMs: z.number().nullish(),
     item: z
       .object({
         id: z.string().optional(),
@@ -3261,7 +3264,7 @@ type ParsedCodexNotification =
       status: string;
       error: string | null;
     }
-  | { kind: "turn_started"; turnId: string; threadId: string | null }
+  | { kind: "turn_started"; turnId: string; threadId: string | null; startedAtMs?: number }
   | {
       kind: "turn_completed";
       status: string;
@@ -3282,7 +3285,12 @@ type ParsedCodexNotification =
       threadId: string | null;
     }
   | { kind: "diff_updated"; diff: string; threadId: string | null }
-  | { kind: "token_usage_updated"; tokenUsage: unknown; threadId: string | null }
+  | {
+      kind: "token_usage_updated";
+      tokenUsage: unknown;
+      threadId: string | null;
+      turnId: string | null;
+    }
   | { kind: "agent_message_delta"; itemId: string; delta: string; threadId: string | null }
   | { kind: "reasoning_delta"; itemId: string; delta: string; threadId: string | null }
   | {
@@ -3294,6 +3302,7 @@ type ParsedCodexNotification =
     }
   | {
       kind: "item_started";
+      startedAtMs?: number;
       source: "item" | "codex_event";
       threadId: string | null;
       turnId: string | null;
@@ -3461,6 +3470,7 @@ const CodexNotificationSchema = z.union([
     ({ params }): ParsedCodexNotification => ({
       kind: "turn_started",
       turnId: params.turn.id,
+      startedAtMs: params.turn.startedAt ? params.turn.startedAt * 1000 : undefined,
       threadId: params.threadId ?? null,
     }),
   ),
@@ -3561,6 +3571,7 @@ const CodexNotificationSchema = z.union([
     .transform(
       ({ params }): ParsedCodexNotification => ({
         kind: "token_usage_updated",
+        turnId: params.turnId ?? null,
         tokenUsage: params.tokenUsage,
         threadId: params.threadId ?? null,
       }),
@@ -3652,6 +3663,7 @@ const CodexNotificationSchema = z.union([
       ({ params }): ParsedCodexNotification => ({
         kind: "item_started",
         source: "item",
+        startedAtMs: params.startedAtMs ?? undefined,
         threadId: params.threadId ?? null,
         turnId: params.turnId ?? null,
         item: params.item,
@@ -4274,6 +4286,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   // in this app-server, so no other app-server can resume it and it is not reported.
   private savedThreadId: string | null = null;
   private currentTurnId: string | null = null;
+  private persistentTurn: CodexPersistentTurn | null = null;
   private pendingForegroundTurnIdentification: {
     foregroundTurnId: string;
     promise: Promise<string | null>;
@@ -5511,6 +5524,19 @@ export class CodexAppServerAgentSession implements AgentSession {
 
       const turnStart = await this.buildTurnStartParams(effectivePrompt, options);
       const turnId = this.createTurnId();
+      this.persistentTurn =
+        turnStart.thinkingOptionId === "persistent"
+          ? new CodexPersistentTurn(this.codexHome, this.config.model, (persistent) => {
+              if (this.activeForegroundTurnId === turnId) {
+                this.emitEvent({
+                  type: "persistent_turn_updated",
+                  provider: CODEX_PROVIDER,
+                  turnId,
+                  persistent,
+                });
+              }
+            })
+          : null;
       this.activeForegroundTurnId = turnId;
       this.activeClientMessageId = options?.clientMessageId ?? null;
       this.currentTurnId = null;
@@ -7039,6 +7065,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       await this.dispatchSubAgentNotification(parsed, route.callId);
       return;
     }
+    if (this.handleSleepNotification(parsed)) return;
     // Root model output means the stream is back. Steering messages and asynchronous
     // child activity arrive independently of the root stream, so neither proves recovery.
     const startedItemType =
@@ -7054,6 +7081,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     this.observeBackgroundWork(parsed);
     await this.dispatchParsedNotification(parsed);
+  }
+
+  private handleSleepNotification(parsed: ParsedCodexNotification): boolean {
+    if (parsed.kind !== "item_started" && parsed.kind !== "item_completed") return false;
+    if (parsed.item.type !== "sleep") return false;
+    if (parsed.source === "item" && parsed.threadId === this.currentThreadId) {
+      this.persistentTurn?.observeSleep(parsed);
+    }
+    return true;
   }
 
   private observeBackgroundWork(parsed: ParsedCodexNotification): void {
@@ -7146,7 +7182,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.handleThreadStartedNotification(parsed);
         return;
       case "turn_started":
-        this.handleTurnStartedNotification(parsed);
+        await this.handleTurnStartedNotification(parsed);
         return;
       case "turn_completed":
         this.handleTurnCompletedNotification(parsed);
@@ -7279,6 +7315,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     params: unknown,
     parsed: z.infer<typeof CodexNotificationSchema>,
   ): void {
+    // Startup errors may contain credentials. logMcpStartupStatus emits a safe summary.
+    if (method === CODEX_MCP_STARTUP_STATUS_METHOD) return;
     this.logger.trace(
       {
         agentId: this.agentId,
@@ -7789,9 +7827,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
-  private handleTurnStartedNotification(
+  private async handleTurnStartedNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "turn_started" }>,
-  ): void {
+  ): Promise<void> {
     const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
     if (subAgentCallId) {
       this.emitSubAgentActivityUpdate(subAgentCallId, "running", { reopen: true });
@@ -7809,6 +7847,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     this.resetTurnTrackingState();
     this.emitEvent({ type: "turn_started", provider: CODEX_PROVIDER });
+    if (this.activeForegroundTurnId) {
+      await this.persistentTurn?.start(parsed.turnId, parsed.startedAtMs ?? Date.now());
+    }
   }
 
   // Codex has written the rollout by the time it announces a thread's turn, including a
@@ -7862,6 +7903,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         usage: this.latestUsage,
       });
     }
+    this.persistentTurn = null;
     this.activeForegroundTurnId = null;
     this.activeClientMessageId = null;
     this.currentTurnId = null;
@@ -7971,6 +8013,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   ): void {
     this.latestUsage = toAgentUsage(parsed.tokenUsage);
     if (this.latestUsage) {
+      if (parsed.threadId === this.currentThreadId)
+        this.persistentTurn?.observeUsage(parsed.turnId, Date.now());
       this.notifySubscribers({
         type: "usage_updated",
         provider: CODEX_PROVIDER,

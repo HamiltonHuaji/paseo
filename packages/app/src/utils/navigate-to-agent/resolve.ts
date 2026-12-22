@@ -11,6 +11,7 @@ export interface NavigateToAgentInput {
   pin?: boolean;
   /** Opens the agent with its composer, where a compact layout would show a sheet without one. */
   asTab?: boolean;
+  placement?: NavigateToWorkspaceInput["placement"];
 }
 
 export interface AgentNavTarget {
@@ -44,5 +45,6 @@ export function resolveNavigateToAgent(
     target: { kind: "agent", agentId: input.agentId },
     pin: input.pin,
     asTab: input.asTab,
+    placement: input.placement,
   });
 }

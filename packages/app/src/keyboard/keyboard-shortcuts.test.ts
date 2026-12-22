@@ -134,6 +134,24 @@ interface HelpSectionCase {
 }
 
 describe("keyboard-shortcuts", () => {
+  it.each(["message-input", "terminal", "command-center", "other"] as const)(
+    "matches the boss key once with focus in %s",
+    (focusScope) => {
+      const event = { key: "F8", code: "F8" };
+      const context = { focusScope, commandCenterOpen: focusScope === "command-center" };
+      expectShortcutResolution({ event, context, action: "agent.boss-key" });
+      expectNoShortcutResolution({ event: { ...event, repeat: true }, context });
+    },
+  );
+
+  it("honors the user's boss key binding instead of the default", () => {
+    const bindings = buildEffectiveBindings({ "boss-key": "F9" });
+    expect(resolveShortcut({ event: { key: "F8", code: "F8" }, bindings }).match).toBeNull();
+    expect(resolveShortcut({ event: { key: "F9", code: "F9" }, bindings }).match?.action).toBe(
+      "agent.boss-key",
+    );
+  });
+
   const matchingCases: MatchingShortcutCase[] = [
     {
       name: "matches Cmd+O to open project",

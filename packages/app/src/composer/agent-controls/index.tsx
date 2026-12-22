@@ -40,6 +40,7 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 import {
+  catalogOrchestratorControl,
   getAgentControlHintKey,
   resolveAgentModelSelection,
   resolveProviderSnapshotEntry,
@@ -1001,13 +1002,19 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
 function useAgentOptionControls(
   agent: { controls?: AgentOptionControl[]; options?: ProviderOptions } | null | undefined,
   onSetOption: ComposerOptionControls["onSetOption"],
+  selection: ReturnType<typeof resolveAgentModelSelection>,
 ): ComposerOptionControls {
   const controls = agent?.controls;
   const options = agent?.options;
-  return useMemo(
-    () => ({ controls: controls ?? [], options: options ?? EMPTY_OPTIONS, onSetOption }),
-    [controls, onSetOption, options],
-  );
+  const { selectedModel, orchestrating } = selection;
+  return useMemo(() => {
+    const fallback = !controls?.length && catalogOrchestratorControl(selectedModel, orchestrating);
+    return {
+      controls: fallback ? [fallback] : (controls ?? []),
+      options: options ?? EMPTY_OPTIONS,
+      onSetOption,
+    };
+  }, [controls, onSetOption, options, selectedModel, orchestrating]);
 }
 
 function HeartbeatControl({ agentId, serverId }: { agentId: string; serverId: string }) {
@@ -1088,12 +1095,20 @@ export const AgentControls = memo(function AgentControls({
     });
   }, [agentProviderDefinitions, agentProviderModels, snapshotSelectedEntry]);
 
+  const {
+    runtimeModelId,
+    model: configuredModelId,
+    options,
+    runtimeThinkingOptionId,
+    thinkingOptionId: explicitThinkingOptionId,
+  } = agent ?? {};
   const modelSelection = resolveAgentModelSelection({
     models,
-    runtimeModelId: agent?.runtimeModelId,
-    configuredModelId: agent?.model,
-    runtimeThinkingOptionId: agent?.runtimeThinkingOptionId,
-    explicitThinkingOptionId: agent?.thinkingOptionId,
+    runtimeModelId,
+    configuredModelId,
+    options,
+    runtimeThinkingOptionId,
+    explicitThinkingOptionId,
   });
 
   const modelOptions = useMemo<AgentControlOption[]>(() => {
@@ -1214,7 +1229,7 @@ export const AgentControls = memo(function AgentControls({
     [agentId, agentProvider, client, toast, updatePreferences],
   );
 
-  const agentOptionControls = useAgentOptionControls(agent, handleSetOption);
+  const agentOptionControls = useAgentOptionControls(agent, handleSetOption, modelSelection);
 
   // The agent's composer exists apart from this component; while this is mounted, prompt
   // commands go through the input the user is typing in.

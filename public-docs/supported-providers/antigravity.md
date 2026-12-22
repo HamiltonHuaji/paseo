@@ -32,6 +32,14 @@ Choose **Antigravity** when you create an agent. If `agy` is outside the daemon'
 [command override](/docs/custom-providers#custom-binary) to its binary path. Do not include
 `acp`; Paseo supplies the Hub arguments.
 
+## Models and reasoning
+
+Choose a model and one of the reasoning levels the Hub offers for it. If the model can
+plan work in **Orchestrator**, turn it on to choose an **Executor** and its reasoning
+level. The main model and its reasoning level still control planning and review.
+Turning Orchestrator off keeps your main selection. Fixed Orchestrator presets without
+a standalone planner stay in the model list.
+
 ## Permissions and input
 
 **Full access** remains the default permission preset. You can select **Ask**, **Accept edits**,

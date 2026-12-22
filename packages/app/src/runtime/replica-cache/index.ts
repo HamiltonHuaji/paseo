@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   AgentBackgroundWorkSummarySchema,
   AgentMetricSchema,
+  PersistentTurnSchema,
   AgentStatusSchema,
   AgentForkOriginSchema,
   AgentSessionLineageSchema,
@@ -286,6 +287,7 @@ const StoredAgentSchema = z.strictObject({
       z.strictObject({
         phase: z.literal("open"),
         turnId: z.string().nullable(),
+        persistent: PersistentTurnSchema.optional(),
         startedAt: IsoDateSchema.nullable(),
       }),
     ])
@@ -659,6 +661,7 @@ function serializeAgentTurn(agent: Agent): NonNullable<StoredAgent["turn"]> {
   return {
     phase: "open",
     turnId: agent.turn.turnId,
+    persistent: agent.turn.persistent,
     startedAt: agent.turn.startedAt?.toISOString() ?? null,
   };
 }
@@ -749,6 +752,7 @@ function deserializeAgent(serverId: string, stored: StoredAgent): Agent {
     turn = {
       phase: "open",
       turnId: stored.turn.turnId,
+      persistent: stored.turn.persistent,
       startedAt: stored.turn.startedAt ? new Date(stored.turn.startedAt) : null,
       cancellationRequestId: null,
     };

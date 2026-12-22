@@ -1,3 +1,8 @@
+import {
+  findModelByReference,
+  isOrchestratorActive,
+  thinkingFromModelAlias,
+} from "@/provider-selection/model-catalog";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { formatAgentModeLabel, formatThinkingOptionLabel } from "@/agent-controls/labels";
@@ -58,20 +63,10 @@ export function buildAgentProfileRosterSummary(input: {
 }
 
 function findEntry(
-  entries: readonly ProviderSnapshotEntry[],
+  entries: readonly ProviderSnapshotEntry[] | undefined,
   provider: string,
 ): ProviderSnapshotEntry | null {
-  return entries.find((entry) => entry.provider === provider) ?? null;
-}
-
-function resolveModelTag(
-  profile: AgentProfile,
-  entry: ProviderSnapshotEntry | null,
-): AgentProfileTag | null {
-  const modelId = profile.model?.trim();
-  if (!modelId) return null;
-  const model = entry?.models?.find((candidate) => candidate.id === modelId);
-  return { id: "model", label: model?.label ?? modelId };
+  return entries?.find((entry) => entry.provider === provider) ?? null;
 }
 
 function resolveModeTag(
@@ -95,21 +90,25 @@ export function buildAgentProfileTags(input: {
   formatFeatureCount: (count: number) => string;
   systemPromptLabel?: string;
 }): AgentProfileTag[] {
-  const entry = findEntry(input.entries ?? [], input.profile.provider);
+  const entry = findEntry(input.entries, input.profile.provider);
   const tags: AgentProfileTag[] = [
     { id: "provider", label: entry?.label ?? input.profile.provider },
   ];
-  const modelTag = resolveModelTag(input.profile, entry);
-  if (modelTag) tags.push(modelTag);
+  const reference = input.profile.model?.trim() ?? "";
+  const model = findModelByReference(entry?.models ?? null, reference);
+  if (reference) tags.push({ id: "model", label: model?.label ?? reference });
   const modeTag = resolveModeTag(input.profile, entry);
   if (modeTag) tags.push(modeTag);
 
-  const thinkingOptionId = input.profile.thinkingOptionId?.trim();
-  if (thinkingOptionId) {
-    tags.push({ id: "thinking", label: formatThinkingOptionLabel({ id: thinkingOptionId }) });
-  }
+  const thinking =
+    input.profile.thinkingOptionId?.trim() || thinkingFromModelAlias(model, reference);
+  if (thinking) tags.push({ id: "thinking", label: formatThinkingOptionLabel({ id: thinking }) });
+  if (isOrchestratorActive(model, input.profile.options, reference))
+    tags.push({ id: "orchestrator", label: "Orchestrator" });
 
-  const featureCount = Object.keys(input.profile.options ?? {}).length;
+  const featureCount = Object.keys(input.profile.options ?? {}).filter(
+    (key) => key !== "orchestrator" || !model?.metadata?.orchestratorControl,
+  ).length;
   if (featureCount > 0) {
     tags.push({ id: "features", label: input.formatFeatureCount(featureCount) });
   }

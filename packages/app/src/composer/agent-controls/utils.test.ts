@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  catalogOrchestratorControl,
   getFeatureHighlightColor,
   getAgentControlHintKey,
   normalizeModelId,
@@ -38,6 +39,59 @@ describe("normalizeModelId", () => {
 });
 
 describe("resolveAgentModelSelection", () => {
+  it("recovers an AGY variant from a stored model id and keeps its planner effort while orchestrating", () => {
+    const input = {
+      models: [
+        {
+          provider: "antigravity",
+          id: "gemini-4-neon",
+          label: "Gemini 4 Neon",
+          aliases: ["gemini-4-neon-xhigh", "gemini-pro-orchestrator-neon"],
+          metadata: {
+            orchestratorModelId: "gemini-pro-orchestrator-neon",
+            orchestratorControl: {
+              key: "orchestrator",
+              type: "toggle",
+              label: "Orchestrator",
+            },
+          },
+          thinkingOptions: [
+            { id: "high", label: "High" },
+            { id: "xhigh", label: "XHigh", metadata: { nativeModelId: "gemini-4-neon-xhigh" } },
+          ],
+          defaultThinkingOptionId: "high",
+        },
+      ],
+      runtimeModelId: null,
+      configuredModelId: "gemini-4-neon-xhigh",
+      runtimeThinkingOptionId: null,
+      explicitThinkingOptionId: null,
+    };
+    expect(resolveAgentModelSelection(input)).toMatchObject({
+      activeModelId: "gemini-4-neon",
+      selectedThinkingId: "xhigh",
+    });
+    expect(resolveAgentModelSelection({ ...input, options: { orchestrator: true } })).toMatchObject(
+      {
+        activeModelId: "gemini-4-neon",
+        orchestrating: true,
+        selectedThinkingId: "xhigh",
+      },
+    );
+    const legacy = { ...input, configuredModelId: "gemini-pro-orchestrator-neon" };
+    const closed = resolveAgentModelSelection({ ...legacy, runtimeModelId: "gemini-4-neon" });
+    expect(closed.selectedThinkingId).toBe("high");
+    expect(catalogOrchestratorControl(closed.selectedModel, closed.orchestrating)).toMatchObject({
+      key: "orchestrator",
+      type: "toggle",
+      defaultValue: true,
+    });
+    expect(
+      resolveAgentModelSelection({ ...legacy, options: { orchestrator: false } })
+        .selectedThinkingId,
+    ).toBe("high");
+  });
+
   it("resolves a configured model alias to its canonical catalog model", () => {
     const selection = resolveAgentModelSelection({
       models: [

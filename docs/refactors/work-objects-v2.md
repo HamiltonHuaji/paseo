@@ -33,7 +33,7 @@ v1 保留原有行为。两版的数据、业务入口和对象引用互不连�
 | 工作记录和 storage           | 使用项目根目录下的 `.paseo/v2/`；不读取 `.paseo/v1/`                                  |
 | 客户端入口与缓存             | 新增 Works 入口，放在原 v1 入口旁边；路由、查询键、布局及选择状态独立                 |
 | 控制接口                     | 新增 `work.*` RPC 和本文定义的 MCP 工具；v1 的 experiment 接口保留                    |
-| Skill                        | v2 为 `paseo-works`；v1 的 `track-experiments` 保留，不作为 v2 回退入口               |
+| Skill                        | `paseo-works`                                                                         |
 | Viewer host                  | 共用现有服务实例、监听端口、启动配置和内部 `viewers` 服务注册                         |
 | Viewer HTTP 转发与客户端代理 | 共用现有 GET／HEAD 传输、连接、流控、端口管理和取消机制                               |
 | Viewer 业务路由              | v1 路由和首页保留；v2 使用 `/view/v2/`，各自解析本版记录                              |

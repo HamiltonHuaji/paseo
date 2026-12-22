@@ -1,4 +1,6 @@
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
+import { Moon } from "lucide-react-native";
+import { DensityIcon } from "@/components/ui/density-icon";
 import React, { memo, useCallback, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -43,6 +45,7 @@ export type InFlightTurnForkHandler = (target: AssistantForkTarget) => Promise<v
 
 export const TurnFooter = memo(function TurnFooter({
   isRunning,
+  resting,
   inFlightTurnStartedAt,
   host,
   strategy,
@@ -53,6 +56,7 @@ export const TurnFooter = memo(function TurnFooter({
   onForkInFlightTurn,
 }: {
   isRunning: boolean;
+  resting?: boolean;
   inFlightTurnStartedAt: Date | null;
   host: TurnFooterHost | null;
   strategy: TurnContentStrategy;
@@ -66,6 +70,7 @@ export const TurnFooter = memo(function TurnFooter({
     return (
       <TurnFooterRow>
         <RunningTurnFooter
+          resting={resting}
           inFlightTurnStartedAt={inFlightTurnStartedAt}
           forkImplementation={activeForkImplementation}
           onForkInFlightTurn={onForkInFlightTurn}
@@ -127,10 +132,12 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
 
 const WorkingIndicator = memo(function WorkingIndicator({
   inFlightTurnStartedAt = null,
+  resting,
   forkImplementation,
   onForkInFlightTurn,
 }: {
   inFlightTurnStartedAt?: Date | null;
+  resting?: boolean;
   forkImplementation: AssistantForkImplementation;
   onForkInFlightTurn?: InFlightTurnForkHandler;
 }) {
@@ -138,7 +145,11 @@ const WorkingIndicator = memo(function WorkingIndicator({
   return (
     <View style={stylesheet.turnFooterContent}>
       <View style={stylesheet.workingLoader}>
-        <ThemedSyncedLoader size={14} uniProps={workingIndicatorColorMapping} />
+        {resting ? (
+          <DensityIcon icon={Moon} size="sm" color="foregroundMuted" />
+        ) : (
+          <ThemedSyncedLoader size={14} uniProps={workingIndicatorColorMapping} />
+        )}
       </View>
       {/* Match the completed-turn footer: actions precede timing metadata. */}
       {onForkInFlightTurn ? (
@@ -158,16 +169,19 @@ const WorkingIndicator = memo(function WorkingIndicator({
 
 function RunningTurnFooter({
   inFlightTurnStartedAt,
+  resting,
   forkImplementation,
   onForkInFlightTurn,
 }: {
   inFlightTurnStartedAt: Date | null;
+  resting?: boolean;
   forkImplementation: AssistantForkImplementation;
   onForkInFlightTurn?: InFlightTurnForkHandler;
 }) {
   return (
     <View style={stylesheet.turnFooterSlot} testID="turn-working-indicator">
       <WorkingIndicator
+        resting={resting}
         inFlightTurnStartedAt={inFlightTurnStartedAt}
         forkImplementation={forkImplementation}
         onForkInFlightTurn={onForkInFlightTurn}

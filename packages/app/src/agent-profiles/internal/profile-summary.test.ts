@@ -63,6 +63,37 @@ describe("buildAgentProfileRosterSummary", () => {
     expect(summary.runtimeDetails).toEqual(["OpenCode", "Build", "High", "1 option"]);
   });
 
+  it("shows both the Orchestrator mode and planner effort in AGY profiles", () => {
+    const profile = {
+      id: "p",
+      provider: "antigravity",
+      name: "Plan",
+      model: "neon",
+      thinkingOptionId: "high",
+      options: { orchestrator: true },
+    };
+    const summary = buildAgentProfileRosterSummary({
+      profile,
+      formatFeatureCount,
+      entries: [
+        {
+          provider: "antigravity",
+          status: "ready",
+          enabled: true,
+          models: [
+            {
+              id: "neon",
+              label: "Neon",
+              provider: "antigravity",
+              metadata: { orchestratorControl: { type: "toggle" } },
+            },
+          ],
+        },
+      ],
+    });
+    expect(summary.runtimeDetails).toEqual(["antigravity", "High", "Orchestrator"]);
+  });
+
   it("includes a system prompt tag when configured", () => {
     const profile: AgentProfile = {
       id: "p3",
