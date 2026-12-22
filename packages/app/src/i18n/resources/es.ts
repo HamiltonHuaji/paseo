@@ -3426,6 +3426,13 @@ export const es: TranslationResources = {
             "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
           managedHint:
             "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          autoDownload: "Descargar automáticamente las actualizaciones del daemon",
+          autoDownloadHint:
+            "Durante la conexión, este cliente busca versiones nuevas y pide al host que las descargue. Tú decides cuándo instalarlas.",
+          downloadReady:
+            "El host ya tiene v{{version}}. La instalación reiniciará el daemon e interrumpirá brevemente a los agentes en ejecución.",
+          installDownloaded: "Instalar y reiniciar",
+          retryDownload: "Reintentar descarga",
           phaseUploading: "Sending package",
           phaseVerifying: "Checking package",
           clientDownloading: "Downloading on this computer",

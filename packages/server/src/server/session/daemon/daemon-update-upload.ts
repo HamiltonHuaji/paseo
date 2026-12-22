@@ -64,36 +64,7 @@ export class DaemonUpdateUpload {
         throw new Error("Uploaded update package is incomplete or its checksum does not match");
       }
       const file = path.join(this.directory, "paseo-fork.tgz");
-      let manifest = "";
-      let oversized = false;
-      await listTar({
-        file,
-        strict: true,
-        onReadEntry: (entry) => {
-          if (entry.path !== "package/package.json") return;
-          if (entry.size > 64 * 1024) {
-            oversized = true;
-            return;
-          }
-          entry.on("data", (chunk: Buffer) => {
-            manifest += chunk.toString("utf8");
-          });
-        },
-      });
-      if (oversized) throw new Error("Invalid update package manifest");
-      const parsed: unknown = JSON.parse(manifest);
-      if (
-        !parsed ||
-        typeof parsed !== "object" ||
-        !("name" in parsed) ||
-        !("version" in parsed) ||
-        parsed.name !== packageName ||
-        parsed.version !== this.metadata.version
-      ) {
-        throw new Error(
-          "Uploaded package does not match this daemon's distribution and selected version",
-        );
-      }
+      await verifyUpdateManifest(file, packageName, this.metadata.version);
       return file;
     });
   }
@@ -104,5 +75,42 @@ export class DaemonUpdateUpload {
       this.file = null;
       if (this.directory) await rm(this.directory, { recursive: true, force: true });
     });
+  }
+}
+
+export async function verifyUpdateManifest(
+  file: string,
+  packageName: string,
+  version: string,
+): Promise<void> {
+  let manifest = "";
+  let oversized = false;
+  await listTar({
+    file,
+    strict: true,
+    onReadEntry: (entry) => {
+      if (entry.path !== "package/package.json") return;
+      if (entry.size > 64 * 1024) {
+        oversized = true;
+        return;
+      }
+      entry.on("data", (chunk: Buffer) => {
+        manifest += chunk.toString("utf8");
+      });
+    },
+  });
+  if (oversized) throw new Error("Invalid update package manifest");
+  const parsed: unknown = JSON.parse(manifest);
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    !("name" in parsed) ||
+    !("version" in parsed) ||
+    parsed.name !== packageName ||
+    parsed.version !== version
+  ) {
+    throw new Error(
+      "Update package does not match this daemon's distribution and selected version",
+    );
   }
 }

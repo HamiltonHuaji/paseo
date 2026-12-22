@@ -5,6 +5,7 @@ import {
 } from "../support/helpers/new-workspace";
 import { readFile, mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
+import type { DaemonUpdatePackage } from "@getpaseo/protocol/daemon-updates";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import type { Page } from "@playwright/test";
@@ -49,7 +50,9 @@ import {
   setIdleAgentRelease,
 } from "../support/helpers/settings";
 
-async function showInstallingDaemonUpdate(page: Page, output: string): Promise<void> {
+async function routeDaemonUpdate(page: Page, output?: string) {
+  const downloads: DaemonUpdatePackage[] = [];
+  const installs: string[] = [];
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     server.onMessage((frame) => {
@@ -65,12 +68,59 @@ async function showInstallingDaemonUpdate(page: Page, output: string): Promise<v
         envelope.message.payload.features = {
           ...envelope.message.payload.features,
           daemonUpdateControl: true,
+          daemonUpdateDownload: output === undefined,
         };
       }
       browser.send(JSON.stringify(envelope));
     });
     browser.onMessage((frame) => {
       const message = typeof frame === "string" ? JSON.parse(frame).message : null;
+      if (message?.type === "daemon.update.request") {
+        installs.push(message.downloadedSha256);
+        browser.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "daemon.update.response",
+              payload: {
+                requestId: message.requestId,
+                success: false,
+                error: "Test installation stopped",
+                previousVersion: "0.18.1009",
+                newVersion: null,
+              },
+            },
+          }),
+        );
+        return;
+      }
+      if (message?.type === "daemon.update.download.request") {
+        downloads.push(message.package);
+        browser.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "daemon.update.download.response",
+              payload: {
+                requestId: message.requestId,
+                job: {
+                  id: "dl",
+                  status: "running",
+                  phase: "downloading",
+                  downloadOnly: true,
+                  receivedBytes: 0,
+                  package: message.package,
+                  startedAt: Date.now(),
+                  updatedAt: Date.now(),
+                  error: null,
+                  output: "",
+                },
+              },
+            },
+          }),
+        );
+        return;
+      }
       if (message?.type !== "daemon.update.status.request") {
         server.send(frame);
         return;
@@ -82,23 +132,28 @@ async function showInstallingDaemonUpdate(page: Page, output: string): Promise<v
             type: "daemon.update.status.response",
             payload: {
               requestId: message.requestId,
-              job: {
-                id: "test-install",
-                status: "running",
-                phase: "installing",
-                startedAt: Date.now(),
-                updatedAt: Date.now(),
-                output,
-                error: null,
-                package: null,
-                receivedBytes: 0,
-              },
+              downloadedPackage: downloads.at(-1) ?? null,
+              job:
+                output === undefined
+                  ? null
+                  : {
+                      id: "test-install",
+                      status: "running",
+                      phase: "installing",
+                      startedAt: Date.now(),
+                      updatedAt: Date.now(),
+                      output,
+                      error: null,
+                      package: null,
+                      receivedBytes: 0,
+                    },
             },
           },
         }),
       );
     });
   });
+  return { downloads, installs };
 }
 
 test.describe("Settings host page", () => {
@@ -139,12 +194,52 @@ test.describe("Settings host page", () => {
     });
   });
 
+  test("daemon auto-download checks on the client and waits for one explicit install click", async ({
+    page,
+  }) => {
+    const serverId = getServerId();
+    const { downloads, installs } = await routeDaemonUpdate(page);
+    const metadata = { version: "99.0.1", size: 4096, sha256: "a".repeat(64) };
+    let lookups = 0;
+    await page.route(
+      "https://api.github.com/repos/HamiltonHuaji/paseo/releases/latest",
+      (route) => {
+        lookups++;
+        return route.fulfill({
+          json: {
+            tag_name: "v" + metadata.version,
+            assets: [
+              { name: "paseo-fork.tgz", size: metadata.size, digest: "sha256:" + metadata.sha256 },
+            ],
+          },
+        });
+      },
+    );
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHost(page, serverId);
+    await openHostSection(page, serverId, "daemon");
+    const toggle = page.getByTestId("host-page-auto-download");
+    await expect(toggle).toBeEnabled();
+    expect(lookups).toBe(0);
+    await toggle.click();
+    const install = page.getByTestId("host-page-install-downloaded");
+    await expect(install).toBeEnabled();
+    expect(lookups).toBe(1);
+    expect(downloads).toEqual([metadata]);
+    expect(installs).toEqual([]);
+    await install.click();
+    await expect(page.getByText("Test installation stopped", { exact: true })).toBeVisible();
+    expect(installs).toEqual([metadata.sha256]);
+    await expect(install).toBeEnabled();
+  });
+
   test("the managed daemon update stays readable while installing in dark mode", async ({
     page,
   }, testInfo) => {
     const output = "npm warn using --force Recommended protections disabled.";
     await page.emulateMedia({ colorScheme: "dark" });
-    await showInstallingDaemonUpdate(page, output);
+    await routeDaemonUpdate(page, output);
 
     const serverId = getServerId();
     await gotoAppShell(page);

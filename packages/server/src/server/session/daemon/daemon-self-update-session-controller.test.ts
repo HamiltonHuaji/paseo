@@ -14,13 +14,17 @@ import {
 
 const updateControls = {
   getStatus: () => null,
+  getDownloadedPackage: async () => null,
+  download: () => {
+    throw new Error("Unexpected download");
+  },
   cancel: async () => null,
   transfer: async () => {
     throw new Error("Unexpected upload");
   },
 };
 
-type TestUpdater = Pick<DaemonSelfUpdater, "update">;
+type TestUpdater = Pick<DaemonSelfUpdater, "update"> & Partial<Pick<DaemonSelfUpdater, "download">>;
 type RestartIntent = Parameters<DaemonSelfUpdateSessionControllerOptions["emitLifecycleIntent"]>[0];
 
 interface ControllerHarness {
@@ -231,4 +235,45 @@ test("self-update progress is request-owned through the final delivery boundary"
   ]);
   lateProgress?.();
   expect(frames).toHaveLength(3);
+});
+
+test("a download request only starts a job and never requests restart", async () => {
+  const metadata = { version: "0.18.1010", size: 10, sha256: "f".repeat(64) };
+  const job = {
+    id: "download",
+    status: "running",
+    phase: "downloading",
+    downloadOnly: true,
+    package: metadata,
+    receivedBytes: 0,
+    startedAt: 1,
+    updatedAt: 1,
+    output: "",
+    error: null,
+  } as const;
+  const request = {
+    type: "daemon.update.download.request",
+    requestId: "dl",
+    package: metadata,
+  } as const;
+  const updater = {
+    async update(): Promise<never> {
+      throw new Error("Unexpected installation");
+    },
+    download() {
+      return job;
+    },
+  };
+  const host = createController({ updater });
+  await host.controller.dispatch(request);
+  expect(host.emitted).toEqual([
+    { type: "daemon.update.download.response", payload: { requestId: "dl", job } },
+  ]);
+  expect(host.restartIntents).toEqual([]);
+  const desktop = createController({ updater, desktopManaged: true });
+  await desktop.controller.dispatch(request);
+  expect(desktop.emitted).toMatchObject([
+    { type: "rpc_error", payload: { requestId: "dl", code: "update_failed" } },
+  ]);
+  expect(desktop.restartIntents).toEqual([]);
 });

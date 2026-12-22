@@ -3430,6 +3430,13 @@ export const fr: TranslationResources = {
             "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
           managedHint:
             "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          autoDownload: "Télécharger automatiquement les mises à jour du daemon",
+          autoDownloadHint:
+            "Pendant la connexion, ce client recherche les nouvelles versions et demande à l’hôte de les télécharger. Vous lancez l’installation quand vous le souhaitez.",
+          downloadReady:
+            "La version {{version}} est prête sur l’hôte. L’installation redémarre le daemon et interrompt brièvement les agents en cours.",
+          installDownloaded: "Installer et redémarrer",
+          retryDownload: "Réessayer le téléchargement",
           phaseUploading: "Sending package",
           phaseVerifying: "Checking package",
           clientDownloading: "Downloading on this computer",

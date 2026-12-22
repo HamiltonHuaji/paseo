@@ -1,4 +1,8 @@
-import { type DaemonUpdateJob, type DaemonUpdateTransfer } from "@getpaseo/protocol/daemon-updates";
+import {
+  type DaemonUpdateJob,
+  type DaemonUpdatePackage,
+  type DaemonUpdateTransfer,
+} from "@getpaseo/protocol/daemon-updates";
 import {
   decodeTunnelStreamFrame,
   decodeViewerHttpFrame,
@@ -5365,7 +5369,25 @@ export class DaemonClient {
     });
   }
 
+  async downloadDaemonUpdate(metadata: DaemonUpdatePackage): Promise<DaemonUpdateJob> {
+    const requestId = this.createRequestId();
+    return this.sendRequest({
+      requestId,
+      message: { type: "daemon.update.download.request", requestId, package: metadata },
+      timeout: 30_000,
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "daemon.update.download.response" && msg.payload.requestId === requestId
+          ? msg.payload.job
+          : null,
+    });
+  }
+
   async getDaemonUpdateStatus(): Promise<DaemonUpdateJob | null> {
+    return (await this.getDaemonUpdateState()).job;
+  }
+
+  async getDaemonUpdateState() {
     const requestId = this.createRequestId();
     return this.sendRequest({
       requestId,
@@ -5374,9 +5396,9 @@ export class DaemonClient {
       options: { skipQueue: true },
       select: (msg) =>
         msg.type === "daemon.update.status.response" && msg.payload.requestId === requestId
-          ? { job: msg.payload.job }
+          ? { job: msg.payload.job, downloadedPackage: msg.payload.downloadedPackage ?? null }
           : null,
-    }).then((result) => result.job);
+    });
   }
 
   async cancelDaemonUpdate(jobId: string): Promise<DaemonUpdateJob | null> {
@@ -5415,12 +5437,14 @@ export class DaemonClient {
   async updateDaemon(
     requestId?: string,
     uploadId?: string,
+    downloadedSha256?: string,
   ): Promise<DaemonUpdateResponse["payload"]> {
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "daemon.update.request",
       requestId: resolvedRequestId,
       ...(uploadId ? { uploadId } : {}),
+      ...(downloadedSha256 !== undefined ? { downloadedSha256 } : {}),
     });
     return this.sendRequest({
       requestId: resolvedRequestId,

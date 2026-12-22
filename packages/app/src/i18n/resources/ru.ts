@@ -3414,6 +3414,13 @@ export const ru: TranslationResources = {
             "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
           managedHint:
             "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          autoDownload: "Автоматически скачивать обновления демона",
+          autoDownloadHint:
+            "Во время подключения этот клиент проверяет новые версии и просит хост скачать их. Установку запускаете вы.",
+          downloadReady:
+            "Версия v{{version}} скачана на хост. Установка перезапустит демон и ненадолго прервёт работу агентов.",
+          installDownloaded: "Установить и перезапустить",
+          retryDownload: "Повторить скачивание",
           phaseUploading: "Sending package",
           phaseVerifying: "Checking package",
           clientDownloading: "Downloading on this computer",

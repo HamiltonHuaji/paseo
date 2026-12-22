@@ -122,6 +122,7 @@ export interface AppSettings {
   workspaceTitleSource: WorkspaceTitleSource;
   workspaceTabPlacement: WorkspaceTabPlacement;
   workspaceTabRailWidth: number;
+  daemonAutoDownloadHosts: string[];
   bossKeyTarget: BossKeyTarget | null;
   sidebarWorkspaceTrailing: SidebarWorkspaceTrailing;
   sidebarRowItems: SidebarRowItems;
@@ -189,6 +190,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   workspaceTitleSource: "title",
   workspaceTabPlacement: "top",
   workspaceTabRailWidth: DEFAULT_WORKSPACE_TAB_RAIL_WIDTH,
+  daemonAutoDownloadHosts: [],
   bossKeyTarget: null,
   sidebarWorkspaceTrailing: "timestamp",
   sidebarRowItems: DEFAULT_SIDEBAR_ROW_ITEMS,
@@ -290,6 +292,7 @@ const StoredAppSettingsSchema = z
     syntaxTheme: z.string().refine(isSyntaxThemeId).catch("one"),
     workspaceTitleSource: z.enum(["title", "branch"]).catch("title"),
     workspaceTabPlacement: z.enum(["top", "left"]).catch("top"),
+    daemonAutoDownloadHosts: z.array(z.string().min(1)).catch([]),
     bossKeyTarget: BossKeyTargetSchema.nullable().catch(null),
     workspaceTabRailWidth: clampedNumber(
       MIN_WORKSPACE_TAB_RAIL_WIDTH,

@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { DaemonUpdateJob, DaemonUpdateTransfer } from "@getpaseo/protocol/daemon-updates";
+import { resolvePaseoHome } from "../../paseo-home.js";
+import { DaemonUpdateCache } from "./daemon-update-cache.js";
+import type {
+  DaemonUpdateJob,
+  DaemonUpdatePackage,
+  DaemonUpdateTransfer,
+} from "@getpaseo/protocol/daemon-updates";
 import { DaemonUpdateUpload } from "./daemon-update-upload.js";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import {
@@ -8,7 +14,11 @@ import {
   validateDaemonInstallOrigin,
   type DaemonInstallOriginRuntime,
 } from "./install-origin.js";
-import { currentDaemonDistribution, type PaseoDaemonDistribution } from "./distribution.js";
+import {
+  currentDaemonDistribution,
+  supportsDaemonUpdateDownload,
+  type PaseoDaemonDistribution,
+} from "./distribution.js";
 import {
   npmGlobalPaseoCli,
   type NpmGlobalOptions,
@@ -27,6 +37,7 @@ export interface DaemonSelfUpdateResult {
 
 export interface DaemonSelfUpdateInput {
   uploadId?: string;
+  downloadedSha256?: string;
   daemonVersion: string | null;
   desktopManaged: boolean;
   onProgress: (phase: DaemonSelfUpdatePhase, output?: string) => void;
@@ -71,7 +82,64 @@ interface UpdateJob {
 export class DaemonSelfUpdater {
   private job: UpdateJob | null = null;
 
-  constructor(private readonly runtime: DaemonSelfUpdateRuntime = defaultRuntime) {}
+  constructor(
+    private readonly runtime: DaemonSelfUpdateRuntime = defaultRuntime,
+    private readonly cache = new DaemonUpdateCache(resolvePaseoHome()),
+  ) {}
+
+  async getDownloadedPackage(): Promise<DaemonUpdatePackage | null> {
+    if (!supportsDaemonUpdateDownload(this.runtime.distribution)) return null;
+    return this.cache.current();
+  }
+
+  download(metadata: DaemonUpdatePackage): DaemonUpdateJob {
+    if (!supportsDaemonUpdateDownload(this.runtime.distribution)) {
+      throw new Error("This distribution does not support pre-downloading daemon updates");
+    }
+    if (!/^\d{1,10}\.\d{1,10}\.\d{1,10}$/.test(metadata.version)) {
+      throw new Error("Invalid fork release version");
+    }
+    const current = this.job?.snapshot;
+    if (
+      current?.status === "running" &&
+      current.downloadOnly &&
+      current.package?.sha256 === metadata.sha256 &&
+      current.package.version === metadata.version &&
+      current.package.size === metadata.size
+    )
+      return structuredClone(current);
+    const job = this.createJob(null);
+    job.snapshot.downloadOnly = true;
+    job.snapshot.package = metadata;
+    job.snapshot.phase = "downloading";
+    void this.runDownload(job, metadata);
+    return structuredClone(job.snapshot);
+  }
+
+  private async runDownload(job: UpdateJob, metadata: DaemonUpdatePackage): Promise<void> {
+    const snapshot = job.snapshot;
+    try {
+      await this.cache.download(
+        metadata,
+        job.abort.signal,
+        (bytes) => {
+          snapshot.receivedBytes = bytes;
+          snapshot.updatedAt = Date.now();
+        },
+        () => {
+          snapshot.phase = "verifying";
+          snapshot.updatedAt = Date.now();
+        },
+      );
+      snapshot.phase = "complete";
+      snapshot.status = "complete";
+    } catch (error) {
+      snapshot.status = job.abort.signal.aborted ? "cancelled" : "failed";
+      snapshot.error = getErrorMessage(error);
+    } finally {
+      snapshot.updatedAt = Date.now();
+    }
+  }
 
   getStatus(): DaemonUpdateJob | null {
     return this.job ? structuredClone(this.job.snapshot) : null;
@@ -142,7 +210,8 @@ export class DaemonSelfUpdater {
     job.snapshot.status = "cancelling";
     job.snapshot.updatedAt = Date.now();
     job.abort.abort(new Error("Update cancelled by the user"));
-    if (!job.installing) await this.endUpload(job, "cancelled", "Update cancelled by the user");
+    if (job.upload && !job.installing)
+      await this.endUpload(job, "cancelled", "Update cancelled by the user");
     return this.getStatus();
   }
 
@@ -204,6 +273,12 @@ export class DaemonSelfUpdater {
     if (input.desktopManaged) {
       return { success: false, error: DESKTOP_MANAGED_UPDATE_ERROR, newVersion: null };
     }
+    if (
+      input.downloadedSha256 !== undefined &&
+      (input.uploadId || !supportsDaemonUpdateDownload(this.runtime.distribution))
+    ) {
+      throw new Error("Invalid downloaded package selection");
+    }
     let job: UpdateJob;
     if (input.uploadId) {
       const pending = this.job;
@@ -242,6 +317,8 @@ export class DaemonSelfUpdater {
     }
     try {
       await job.upload?.dispose();
+      if (result.success && supportsDaemonUpdateDownload(this.runtime.distribution))
+        await this.cache.clear();
     } catch (error) {
       input.logger.warn({ err: error }, "Unable to remove temporary update package");
     }
@@ -266,7 +343,13 @@ export class DaemonSelfUpdater {
       prefix: resolveNpmGlobalPrefix(this.runtime.installOrigin.resolveCurrentServerPackageRoot()),
       signal: job.abort.signal,
     };
-    if (job.upload) {
+    if (input.downloadedSha256 !== undefined) {
+      job.snapshot.phase = "verifying";
+      npmOptions.installSpec = await this.cache.forInstall(
+        input.downloadedSha256,
+        job.abort.signal,
+      );
+    } else if (job.upload) {
       job.snapshot.phase = "verifying";
       npmOptions.installSpec = await job.upload.finish(this.runtime.distribution.packageName);
     }
@@ -282,7 +365,7 @@ export class DaemonSelfUpdater {
       if (unsupportedReason) return { success: false, error: unsupportedReason, newVersion: null };
     }
     job.abort.signal.throwIfAborted();
-    progress("downloading");
+    if (!npmOptions.installSpec) progress("downloading");
     progress("installing");
     const timer = setInterval(() => progress("installing"), INSTALL_PROGRESS_INTERVAL_MS);
     const result = await this.runtime.npm

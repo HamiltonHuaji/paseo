@@ -3370,6 +3370,13 @@ export const ko: TranslationResources = {
             "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
           managedHint:
             "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          autoDownload: "데몬 업데이트 자동 다운로드",
+          autoDownloadHint:
+            "연결 중에 이 클라이언트가 새 버전을 확인하고 호스트에 다운로드를 요청합니다. 설치는 직접 시작하세요.",
+          downloadReady:
+            "호스트에 v{{version}} 다운로드가 완료되었습니다. 설치하면 데몬이 다시 시작되고 실행 중인 에이전트가 잠시 중단됩니다.",
+          installDownloaded: "설치 후 다시 시작",
+          retryDownload: "다운로드 재시도",
           phaseUploading: "Sending package",
           phaseVerifying: "Checking package",
           clientDownloading: "Downloading on this computer",

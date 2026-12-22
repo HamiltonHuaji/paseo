@@ -3463,6 +3463,12 @@ export const zhCN: TranslationResources = {
           clientDownloadHint:
             "在这台电脑下载最新 daemon 安装包，通过当前连接传给主机。依赖仍由目标主机安装。",
           managedHint: "断开客户端不会丢失更新任务，可以回来查看进度或取消。",
+          autoDownload: "自动下载 Daemon 更新",
+          autoDownloadHint: "连接期间，由此客户端检查新版本并通知主机下载。安装需手动触发。",
+          downloadReady:
+            "主机已下载 v{{version}}。安装会重启 Daemon，正在运行的 Agent 会短暂中断。",
+          installDownloaded: "安装并重启",
+          retryDownload: "重新下载",
           phaseUploading: "正在传送安装包",
           phaseVerifying: "正在检查安装包",
           clientDownloading: "正在本机下载",

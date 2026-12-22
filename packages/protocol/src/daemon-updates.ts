@@ -21,6 +21,7 @@ export const DaemonUpdateJobSchema = z.object({
   id: z.string(),
   status: z.enum(["running", "cancelling", "cancelled", "failed", "complete"]),
   phase: z.enum(["starting", "downloading", "uploading", "verifying", "installing", "complete"]),
+  downloadOnly: z.boolean().optional(),
   startedAt: z.number(),
   updatedAt: z.number(),
   output: z.string(),
@@ -29,6 +30,16 @@ export const DaemonUpdateJobSchema = z.object({
   receivedBytes: z.number(),
 });
 export type DaemonUpdateJob = z.infer<typeof DaemonUpdateJobSchema>;
+
+export const DaemonUpdateDownloadRequestSchema = z.object({
+  type: z.literal("daemon.update.download.request"),
+  requestId: z.string(),
+  package: DaemonUpdatePackageSchema,
+});
+export const DaemonUpdateDownloadResponseSchema = z.object({
+  type: z.literal("daemon.update.download.response"),
+  payload: z.object({ requestId: z.string(), job: DaemonUpdateJobSchema }),
+});
 
 export const DaemonUpdateStatusRequestSchema = z.object({
   type: z.literal("daemon.update.status.request"),
@@ -56,7 +67,11 @@ export type DaemonUpdateTransfer = z.infer<typeof DaemonUpdateTransferRequestSch
 
 export const DaemonUpdateStatusResponseSchema = z.object({
   type: z.literal("daemon.update.status.response"),
-  payload: z.object({ requestId: z.string(), job: DaemonUpdateJobSchema.nullable() }),
+  payload: z.object({
+    requestId: z.string(),
+    job: DaemonUpdateJobSchema.nullable(),
+    downloadedPackage: DaemonUpdatePackageSchema.nullable().optional(),
+  }),
 });
 export const DaemonUpdateCancelResponseSchema = z.object({
   type: z.literal("daemon.update.cancel.response"),

@@ -1,3 +1,6 @@
+import { fetchDaemonRelease, prepareDaemonUpdate } from "../../updates/daemon-release";
+import type { DaemonUpdateJob, DaemonUpdatePackage } from "@getpaseo/protocol/daemon-updates";
+
 import { expect, test } from "vitest";
 import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
 
@@ -158,4 +161,81 @@ test("RPC errors mentioning transport are not retried", async () => {
       },
     }),
   ).rejects.toThrow("Connection policy denied by plugin");
+});
+
+const release = { version: "0.18.1010", size: 100, sha256: "a".repeat(64) };
+
+test("the client reads the exact daemon asset and ignores a release still being built", async () => {
+  const asset = { name: "paseo-fork.tgz", size: release.size, digest: "sha256:" + release.sha256 };
+  const fetchRelease = (assets: unknown[]) =>
+    fetchDaemonRelease(async (url) => {
+      expect(url).toBe("https://api.github.com/repos/HamiltonHuaji/paseo/releases/latest");
+      return Response.json({ tag_name: "v" + release.version, assets });
+    });
+  expect(await fetchRelease([])).toBeNull();
+  expect(await fetchRelease([{ ...asset, digest: null }])).toBeNull();
+  expect(await fetchRelease([{ ...asset, name: "other.tgz" }, asset])).toEqual(release);
+  await expect(fetchDaemonRelease(async () => new Response(null, { status: 403 }))).rejects.toThrow(
+    "403",
+  );
+});
+
+test("only a newer fork distribution triggers a download, never an installation", async () => {
+  const downloads: DaemonUpdatePackage[] = [];
+  let enabled = false;
+  let cached: DaemonUpdatePackage | null = null;
+  let disconnectDuringStatus = false;
+  let job: DaemonUpdateJob | null = null;
+  const client = {
+    async getDaemonUpdateState() {
+      if (disconnectDuringStatus) enabled = false;
+      return { job, downloadedPackage: cached };
+    },
+    async downloadDaemonUpdate(metadata: DaemonUpdatePackage): Promise<DaemonUpdateJob> {
+      downloads.push(metadata);
+      return {
+        id: "dl",
+        status: "running",
+        phase: "downloading",
+        downloadOnly: true,
+        package: metadata,
+        receivedBytes: 0,
+        startedAt: 0,
+        updatedAt: 0,
+        output: "",
+        error: null,
+      };
+    },
+  };
+  const check = (version: string) =>
+    prepareDaemonUpdate({ version, latest: release, client, enabled: () => enabled });
+  await check("0.18.1009");
+  enabled = true;
+  await check("0.18.1010");
+  await check("0.18.1011");
+  await check("invalid");
+  cached = release;
+  await check("0.18.1009");
+  cached = null;
+  disconnectDuringStatus = true;
+  await check("0.18.1009");
+  expect(downloads).toEqual([]);
+  enabled = true;
+  disconnectDuringStatus = false;
+  await check("0.18.1009");
+  expect(downloads).toEqual([release]);
+  job = {
+    id: "dl",
+    status: "cancelled",
+    phase: "downloading",
+    downloadOnly: true,
+    package: release,
+    receivedBytes: 0,
+    startedAt: 0,
+    updatedAt: 0,
+    output: "",
+    error: null,
+  };
+  await check("0.18.1009");
+  expect(downloads).toEqual([release]);
 });

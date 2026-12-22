@@ -2,9 +2,11 @@ import {
   DaemonUpdateStatusRequestSchema,
   DaemonUpdateCancelRequestSchema,
   DaemonUpdateTransferRequestSchema,
+  DaemonUpdateDownloadRequestSchema,
   DaemonUpdateStatusResponseSchema,
   DaemonUpdateCancelResponseSchema,
   DaemonUpdateTransferResponseSchema,
+  DaemonUpdateDownloadResponseSchema,
 } from "./daemon-updates.js";
 import {
   WorkCardListRequestSchema,
@@ -2308,6 +2310,10 @@ export const DaemonUpdateRequestMessageSchema = z.object({
   type: z.literal("daemon.update.request"),
   requestId: z.string(),
   uploadId: z.string().optional(),
+  downloadedSha256: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
 });
 
 export const FetchAgentTimelineRequestMessageSchema = z.object({
@@ -3951,6 +3957,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonUpdateStatusRequestSchema,
   DaemonUpdateCancelRequestSchema,
   DaemonUpdateTransferRequestSchema,
+  DaemonUpdateDownloadRequestSchema,
   FetchAgentTimelineRequestMessageSchema,
   AgentTimelineSearchRequestMessageSchema,
   AgentTimelineListPromptsRequestMessageSchema,
@@ -4424,6 +4431,8 @@ export const ServerInfoStatusPayloadSchema = z
         terminalsSurviveRestart: z.boolean().optional(),
         daemonUpdateControl: z.boolean().optional(),
         daemonUpdateUpload: z.boolean().optional(),
+        // COMPAT(daemonUpdateDownload): added after v0.18.1009, remove gate after 2027-06-22.
+        daemonUpdateDownload: z.boolean().optional(),
         // COMPAT(agentForkContext): added in v0.1.102, remove gate after 2026-12-28.
         agentForkContext: z.boolean().optional(),
         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
@@ -8403,6 +8412,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonUpdateStatusResponseSchema,
   DaemonUpdateCancelResponseSchema,
   DaemonUpdateTransferResponseSchema,
+  DaemonUpdateDownloadResponseSchema,
 ]);
 
 export type SessionOutboundMessage = z.infer<typeof SessionOutboundMessageSchema>;

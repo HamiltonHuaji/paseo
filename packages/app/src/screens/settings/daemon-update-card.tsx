@@ -6,6 +6,9 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonUpdateJob } from "@getpaseo/protocol/daemon-updates";
+import { useAppSettings } from "@/hooks/use-settings";
+import { useDaemonDownloadCheck } from "@/updates/daemon-update-check";
+import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { getDesktopHost, type DesktopDaemonPackageBridge } from "@/desktop/host";
@@ -68,6 +71,7 @@ function useDaemonUpdate(host: HostProfile) {
   const uploadSupported = useSessionStore(
     (state) => state.sessions[host.serverId]?.serverInfo?.features?.daemonUpdateUpload === true,
   );
+  const auto = useDaemonDownloadCheck(host.serverId, false);
   const bridge = getDesktopHost()?.daemonPackage;
   const uploadAbort = useRef<AbortController | null>(null);
   useEffect(
@@ -85,7 +89,7 @@ function useDaemonUpdate(host: HostProfile) {
     retry: false,
     queryFn: async () => {
       if (!client) throw new Error("Daemon is disconnected");
-      return client.getDaemonUpdateStatus();
+      return client.getDaemonUpdateState();
     },
   });
   const download = useFetchQuery({
@@ -98,18 +102,20 @@ function useDaemonUpdate(host: HostProfile) {
     queryFn: async () => (bridge ? bridge.status(host.serverId) : null),
   });
   const update = useMutation({
-    mutationFn: async (source: "host" | "client") => {
+    mutationFn: async (source: "host" | "client" | { downloadedSha256: string }) => {
       if (!client) throw new Error("Daemon is disconnected");
-      const confirmed = await confirmDialog({
-        title: t("settings.host.daemon.update.confirmTitle", { name: host.label }),
-        message:
-          source === "client"
-            ? `${t("settings.host.daemon.update.clientDownloadHint")}\n\n${t("settings.host.daemon.update.confirmMessage")}`
-            : t("settings.host.daemon.update.confirmMessage"),
-        confirmLabel: t("settings.host.daemon.update.confirm"),
-        cancelLabel: t("common.actions.cancel"),
-        destructive: false,
-      });
+      const confirmed =
+        typeof source === "object" ||
+        (await confirmDialog({
+          title: t("settings.host.daemon.update.confirmTitle", { name: host.label }),
+          message:
+            source === "client"
+              ? `${t("settings.host.daemon.update.clientDownloadHint")}\n\n${t("settings.host.daemon.update.confirmMessage")}`
+              : t("settings.host.daemon.update.confirmMessage"),
+          confirmLabel: t("settings.host.daemon.update.confirm"),
+          cancelLabel: t("common.actions.cancel"),
+          destructive: false,
+        }));
       if (!confirmed) return null;
       const abort = new AbortController();
       uploadAbort.current = abort;
@@ -123,6 +129,11 @@ function useDaemonUpdate(host: HostProfile) {
         signal: abort.signal,
         updateDaemon: () => {
           throwIfUpdateCancelled(abort.signal);
+          if (typeof source === "object") {
+            if (!client.getLastServerInfoMessage()?.features?.daemonUpdateDownload)
+              throw new Error(t("settings.host.daemon.update.unavailableTitle"));
+            return client.updateDaemon(undefined, undefined, source.downloadedSha256);
+          }
           return client.updateDaemon(undefined, uploadId);
         },
         getStatus: async () => {
@@ -159,7 +170,7 @@ function useDaemonUpdate(host: HostProfile) {
           }),
         );
       await Promise.all(operations);
-      if (!connected && active(status.data)) {
+      if (!connected && active(status.data?.job)) {
         throw new Error(t("settings.host.daemon.update.offlineMessage"));
       }
     },
@@ -168,12 +179,24 @@ function useDaemonUpdate(host: HostProfile) {
       void download.refetch();
     },
   });
+  const retryDownload = useMutation({
+    mutationFn: async () => {
+      const metadata = status.data?.job?.package;
+      if (!client || !metadata) throw new Error(t("settings.host.daemon.update.unavailableTitle"));
+      return client.downloadDaemonUpdate(metadata);
+    },
+    onSettled: () => {
+      void status.refetch();
+    },
+  });
   const { mutate: startUpdate } = update;
   const { mutate: cancelUpdate } = cancel;
   const startOnHost = useCallback(() => startUpdate("host"), [startUpdate]);
   const startOnClient = useCallback(() => startUpdate("client"), [startUpdate]);
   const stop = useCallback(() => cancelUpdate(), [cancelUpdate]);
   return {
+    auto,
+    retryDownload,
     status,
     download,
     update,
@@ -190,9 +213,13 @@ function useDaemonUpdate(host: HostProfile) {
 type UpdateModel = ReturnType<typeof useDaemonUpdate>;
 
 function updateControls(model: UpdateModel) {
-  const job = model.status.data;
+  const job = model.status.data?.job;
   const local = model.download.data;
-  const busy = active(job) || local?.status === "downloading" || model.update.isPending;
+  const busy =
+    active(job) ||
+    local?.status === "downloading" ||
+    model.update.isPending ||
+    model.retryDownload.isPending;
   const resumable =
     !model.update.isPending &&
     job?.status === "running" &&
@@ -210,7 +237,7 @@ function updateControls(model: UpdateModel) {
 
 function UpdateProgress({ model }: { model: UpdateModel }) {
   const { t } = useTranslation();
-  const job = model.status.data;
+  const job = model.status.data?.job;
   const local = model.download.data;
   const phase = job?.phase ?? "starting";
   const phaseKeys = {
@@ -244,11 +271,16 @@ function UpdateProgress({ model }: { model: UpdateModel }) {
 }
 
 function updateErrorMessage(model: UpdateModel, cancelled: boolean): string | null {
-  const job = model.status.data;
+  const job = model.status.data?.job;
   const local = model.download.data;
   const updateError =
     cancelled || model.update.error?.name === "AbortError" ? null : model.update.error;
-  const error = model.cancel.error ?? updateError ?? model.status.error ?? model.download.error;
+  const error =
+    model.cancel.error ??
+    updateError ??
+    model.retryDownload.error ??
+    model.status.error ??
+    model.download.error;
   const jobError = job?.status === "failed" ? job.error : null;
   const localError = local?.status === "failed" ? local.error : null;
   return error?.message ?? jobError ?? localError;
@@ -256,7 +288,7 @@ function updateErrorMessage(model: UpdateModel, cancelled: boolean): string | nu
 
 function UpdateFeedback({ model }: { model: UpdateModel }) {
   const { t } = useTranslation();
-  const job = model.status.data;
+  const job = model.status.data?.job;
   const local = model.download.data;
   const cancelled = job?.status === "cancelled" || local?.status === "cancelled";
   const error = updateErrorMessage(model, cancelled);
@@ -292,16 +324,100 @@ function UpdateFeedback({ model }: { model: UpdateModel }) {
   );
 }
 
+function AutoDownloadRow({ model, serverId }: { model: UpdateModel; serverId: string }) {
+  const { t } = useTranslation();
+  const { updateSettings, isLoading } = useAppSettings();
+  const { optedIn, check } = model.auto;
+  const toggle = useMutation({
+    networkMode: "always",
+    mutationFn: (enabled: boolean) =>
+      updateSettings((current) => {
+        const others = current.daemonAutoDownloadHosts.filter((id) => id !== serverId);
+        return { daemonAutoDownloadHosts: enabled ? [...others, serverId] : others };
+      }),
+  });
+  const { refetch } = check;
+  const retryCheck = useCallback(() => void refetch(), [refetch]);
+  const title = t("settings.host.daemon.update.autoDownload");
+  return (
+    <>
+      <View style={settingsStyles.row}>
+        <View style={settingsStyles.rowContent}>
+          <Text style={settingsStyles.rowTitle}>{title}</Text>
+          <Text style={settingsStyles.rowHint}>
+            {t("settings.host.daemon.update.autoDownloadHint")}
+          </Text>
+        </View>
+        <Switch
+          testID="host-page-auto-download"
+          accessibilityLabel={title}
+          disabled={isLoading || toggle.isPending}
+          value={isLoading ? null : optedIn}
+          onValueChange={toggle.mutate}
+        />
+      </View>
+      {toggle.error ? (
+        <Alert
+          variant="error"
+          title={t("common.errors.unableToSave")}
+          description={toggle.error.message}
+        />
+      ) : null}
+      {optedIn && check.error ? (
+        <View style={styles.actions}>
+          <Text style={settingsStyles.rowHint}>{check.error.message}</Text>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!model.connected || check.isFetching}
+            onPress={retryCheck}
+          >
+            {t("common.actions.retry")}
+          </Button>
+        </View>
+      ) : null}
+    </>
+  );
+}
+
 export function ManagedDaemonUpdateCard({ host }: { host: HostProfile }) {
   const { t } = useTranslation();
   const model = useDaemonUpdate(host);
   const controls = updateControls(model);
+  const ready = model.auto.supported ? model.status.data?.downloadedPackage : null;
+  const job = model.status.data?.job;
+  const { mutate: update } = model.update;
+  const { mutate: retryDownload } = model.retryDownload;
+  const install = useCallback(() => {
+    if (ready) update({ downloadedSha256: ready.sha256 });
+  }, [ready, update]);
+  const retry = useCallback(() => retryDownload(), [retryDownload]);
+  const canRetry =
+    model.auto.supported &&
+    job?.downloadOnly &&
+    (job.status === "failed" || job.status === "cancelled");
   return (
     <View style={[settingsStyles.card, styles.content]} testID="host-page-update-card">
       <View>
         <Text style={settingsStyles.rowTitle}>{t("settings.host.daemon.update.title")}</Text>
         <Text style={settingsStyles.rowHint}>{t("settings.host.daemon.update.managedHint")}</Text>
       </View>
+      {model.auto.supported ? <AutoDownloadRow model={model} serverId={host.serverId} /> : null}
+      {ready && !controls.busy ? (
+        <View style={styles.actions}>
+          <Text style={settingsStyles.rowHint}>
+            {t("settings.host.daemon.update.downloadReady", { version: ready.version })}
+          </Text>
+          <Button
+            size="sm"
+            disabled={controls.hostDisabled}
+            testID="host-page-install-downloaded"
+            onPress={install}
+          >
+            {t("settings.host.daemon.update.installDownloaded")}
+          </Button>
+        </View>
+      ) : null}
       {controls.busy ? <UpdateProgress model={model} /> : null}
       <View style={styles.actions}>
         <Button
@@ -325,6 +441,11 @@ export function ManagedDaemonUpdateCard({ host }: { host: HostProfile }) {
                 ? "settings.host.daemon.update.resumeUpload"
                 : "settings.host.daemon.update.downloadOnClient",
             )}
+          </Button>
+        ) : null}
+        {canRetry ? (
+          <Button variant="outline" size="sm" disabled={controls.hostDisabled} onPress={retry}>
+            {t("settings.host.daemon.update.retryDownload")}
           </Button>
         ) : null}
         {controls.showCancel ? (

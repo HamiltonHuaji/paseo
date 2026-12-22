@@ -2,7 +2,10 @@ import { decodeTunnelStreamFrame } from "@getpaseo/protocol/binary-frames/index"
 import { ExperimentService } from "./experiments/service.js";
 import { WorkService } from "./work-objects/service.js";
 import type { SkillRepositoryService } from "./skill-repositories/service.js";
-import { currentDaemonDistribution } from "./session/daemon/distribution.js";
+import {
+  currentDaemonDistribution,
+  supportsDaemonUpdateDownload,
+} from "./session/daemon/distribution.js";
 import {
   ChunkedTransport,
   ChunkedTransportProtocolError,
@@ -2162,6 +2165,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private buildServerInfoStatusPayload(session: Session): ServerInfoStatusPayload {
+    const desktopManaged = this.daemonRuntimeConfig?.desktopManaged === true;
     const machineKind = getCachedHostMachineKind();
     return {
       status: "server_info",
@@ -2180,7 +2184,7 @@ export class VoiceAssistantWebSocketServer {
       sourceId: session.getHostSourceId(),
       permissions: session.getPermissions(),
       // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
-      desktopManaged: this.daemonRuntimeConfig?.desktopManaged === true,
+      desktopManaged,
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
       ...(this.daemonRuntimeConfig?.experimentViewer
         ? { experimentViewer: this.daemonRuntimeConfig.experimentViewer }
@@ -2344,15 +2348,15 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(daemonDiagnostics): added in v0.1.100, remove gate after 2026-12-25 once daemon floor >= v0.1.100.
         daemonDiagnostics: true,
         // COMPAT(daemonSelfUpdate): added in v0.1.93, remove gate after 2026-12-13.
-        daemonSelfUpdate: this.daemonRuntimeConfig?.desktopManaged !== true,
+        daemonSelfUpdate: !desktopManaged,
         // COMPAT(terminalsSurviveRestart): added in v0.12.0, remove gate after 2027-04-21.
         terminalsSurviveRestart: true,
-        daemonUpdateControl:
-          this.daemonRuntimeConfig?.desktopManaged !== true &&
-          currentDaemonDistribution.kind !== "source",
-        daemonUpdateUpload:
-          this.daemonRuntimeConfig?.desktopManaged !== true &&
-          currentDaemonDistribution.kind === "bundled",
+        daemonUpdateControl: !desktopManaged && currentDaemonDistribution.kind !== "source",
+        daemonUpdateDownload:
+          !desktopManaged &&
+          supportsDaemonUpdateDownload(currentDaemonDistribution) &&
+          session.getPermissions().includes("daemon.manage"),
+        daemonUpdateUpload: !desktopManaged && currentDaemonDistribution.kind === "bundled",
         // COMPAT(agentForkContext): added in v0.1.102, remove gate after 2026-12-28.
         agentForkContext: true,
         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.

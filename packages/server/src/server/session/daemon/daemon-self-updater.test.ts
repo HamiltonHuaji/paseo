@@ -1,7 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { c as createTar } from "tar";
+import { DaemonUpdateCache } from "./daemon-update-cache.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import {
   DaemonSelfUpdateInProgressError,
   DaemonSelfUpdater,
@@ -97,7 +100,9 @@ async function runUpdate(input: {
   phases?: DaemonSelfUpdatePhase[];
 }) {
   const logger = createLogger();
-  const updater = new DaemonSelfUpdater(input.runtime);
+  const home = mkdtempSync(path.join(tmpdir(), "paseo-update-"));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const updater = new DaemonSelfUpdater(input.runtime, new DaemonUpdateCache(home));
   const phases = input.phases ?? [];
   const result = await updater.update({
     daemonVersion: input.daemonVersion ?? "0.1.15",
@@ -333,5 +338,142 @@ test("a source preview never installs a global package", async () => {
   const { result } = await runUpdate({ runtime });
   expect(result.success).toBe(false);
   expect(result.error).toMatch(/source checkout/);
+  expect(calls).toEqual([]);
+});
+
+async function createDownloadFixture() {
+  const home = mkdtempSync(path.join(tmpdir(), "paseo-download-"));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const packageName = "@hamiltonhuaji/paseo-fork";
+  const version = "0.18.1010";
+  mkdirSync(path.join(home, "package"));
+  writeFileSync(
+    path.join(home, "package/package.json"),
+    JSON.stringify({ name: packageName, version }),
+  );
+  await createTar({ cwd: home, file: path.join(home, "release.tgz"), gzip: true }, [
+    "package/package.json",
+  ]);
+  const bytes = readFileSync(path.join(home, "release.tgz"));
+  const metadata = {
+    version,
+    size: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  };
+  const calls: RuntimeCall[] = [];
+  const runtime = createRuntime({ calls, inspections: [npmGlobalPaseoInstall(version)] });
+  runtime.distribution = {
+    kind: "bundled",
+    packageName,
+    version: "0.18.1009",
+    serverVersion: "0.18.1",
+    installSpec: "https://github.com/HamiltonHuaji/paseo/releases/latest/download/paseo-fork.tgz",
+    packageRoot: "/global/fork",
+  };
+  const requests: string[] = [];
+  const cache = new DaemonUpdateCache(home, async (url) => {
+    requests.push(String(url));
+    return new Response(bytes);
+  });
+  const updater = new DaemonSelfUpdater(runtime, cache);
+  return { home, runtime, cache, updater, calls, requests, bytes, metadata };
+}
+
+test("prepares only the requested release, then installs the verified local archive on explicit request", async () => {
+  const { runtime, cache, updater, calls, requests, bytes, metadata } =
+    await createDownloadFixture();
+  expect(await updater.getDownloadedPackage()).toBeNull();
+  expect(requests).toEqual([]);
+  const job = updater.download(metadata);
+  expect(updater.download(metadata).id).toBe(job.id);
+  await vi.waitFor(() => expect(updater.getStatus()?.status).toBe("complete"));
+  expect(await updater.getDownloadedPackage()).toEqual(metadata);
+  expect(calls).toEqual([]);
+  const restarted = new DaemonSelfUpdater(runtime, cache);
+  restarted.download(metadata);
+  await vi.waitFor(() => expect(restarted.getStatus()?.status).toBe("complete"));
+  expect(requests).toEqual([
+    "https://github.com/HamiltonHuaji/paseo/releases/download/v0.18.1010/paseo-fork.tgz",
+  ]);
+  const install = vi.spyOn(runtime.npm, "installLatest").mockImplementation(async (options) => {
+    expect(readFileSync(options!.installSpec!)).toEqual(bytes);
+    return { exitCode: 0, stdout: "", stderr: "" };
+  });
+  const result = await restarted.update({
+    downloadedSha256: metadata.sha256,
+    daemonVersion: "0.18.1",
+    desktopManaged: false,
+    logger: createLogger(),
+    onProgress: () => {},
+  });
+  expect(result.success).toBe(true);
+  expect(install).toHaveBeenCalledTimes(1);
+  expect(await restarted.getDownloadedPackage()).toBeNull();
+});
+
+test("a corrupt or replaced download cannot fall through to npm or the latest URL", async () => {
+  const { home, updater, metadata, calls, bytes } = await createDownloadFixture();
+  const input = {
+    daemonVersion: "0.18.1",
+    desktopManaged: false,
+    logger: createLogger(),
+    onProgress: () => {},
+  };
+  expect(() => updater.download({ ...metadata, version: "../../latest" })).toThrow(/version/);
+  updater.download({ ...metadata, size: metadata.size + 1 });
+  await vi.waitFor(() => expect(updater.getStatus()?.status).toBe("failed"));
+  expect(await updater.getDownloadedPackage()).toBeNull();
+  updater.download({ ...metadata, version: "0.18.1011" });
+  await vi.waitFor(() => expect(updater.getStatus()?.error).toMatch(/selected version/));
+  expect(await updater.getDownloadedPackage()).toBeNull();
+  updater.download(metadata);
+  await vi.waitFor(() => expect(updater.getStatus()?.status).toBe("complete"));
+  expect(await updater.update({ ...input, downloadedSha256: "a".repeat(64) })).toMatchObject({
+    success: false,
+  });
+  expect(await updater.getDownloadedPackage()).toEqual(metadata);
+  writeFileSync(
+    path.join(home, "cache", "daemon-update", metadata.sha256 + ".tgz"),
+    Buffer.alloc(bytes.length),
+  );
+  expect(await updater.update({ ...input, downloadedSha256: metadata.sha256 })).toMatchObject({
+    success: false,
+    error: expect.stringContaining("verification"),
+  });
+  expect(await updater.getDownloadedPackage()).toBeNull();
+  expect(calls).toEqual([]);
+});
+
+test("a stalled download can be cancelled without installing and retried", async () => {
+  const { home, runtime, calls, metadata, bytes } = await createDownloadFixture();
+  let stall = true;
+  let started!: () => void;
+  const fetching = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const cache = new DaemonUpdateCache(home, async (_url, options) => {
+    if (!stall) return new Response(bytes);
+    return new Promise<Response>((_, reject) => {
+      options?.signal?.addEventListener("abort", () => reject(options.signal?.reason));
+      started();
+    });
+  });
+  const updater = new DaemonSelfUpdater(runtime, cache);
+  const job = updater.download(metadata);
+  await fetching;
+  await expect(
+    updater.update({
+      daemonVersion: "0.18.1",
+      desktopManaged: false,
+      onProgress: () => {},
+      logger: createLogger(),
+    }),
+  ).rejects.toThrow(DaemonSelfUpdateInProgressError);
+  await updater.cancel(job.id);
+  await vi.waitFor(() => expect(updater.getStatus()?.status).toBe("cancelled"));
+  expect(await updater.getDownloadedPackage()).toBeNull();
+  stall = false;
+  updater.download(metadata);
+  await vi.waitFor(() => expect(updater.getStatus()?.status).toBe("complete"));
   expect(calls).toEqual([]);
 });

@@ -101,3 +101,9 @@ export function resolveDaemonDistributionFrom(startPath: string): PaseoDaemonDis
 export const currentDaemonDistribution = resolveDaemonDistributionFrom(
   fileURLToPath(import.meta.url),
 );
+
+export function supportsDaemonUpdateDownload(distribution: PaseoDaemonDistribution): boolean {
+  return (
+    distribution.kind === "bundled" && distribution.packageName === "@hamiltonhuaji/paseo-fork"
+  );
+}

@@ -45,6 +45,16 @@ function makeDeps(
 }
 
 describe("loadAppSettingsFromStorage", () => {
+  it("opts individual hosts into daemon downloads only on this client", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+    expect((await loadAppSettingsFromStorage(deps)).daemonAutoDownloadHosts).toEqual([]);
+    await saveAppSettings({ queryClient, deps, updates: { daemonAutoDownloadHosts: ["one"] } });
+    await saveAppSettings({ queryClient, deps, updates: { theme: "dark" } });
+    expect((await loadAppSettingsFromStorage(deps)).daemonAutoDownloadHosts).toEqual(["one"]);
+    expect((await loadAppSettingsFromStorage(makeDeps())).daemonAutoDownloadHosts).toEqual([]);
+  });
+
   it("remembers one boss key session across reloads and clears it explicitly", async () => {
     const deps = makeDeps();
     const queryClient = new QueryClient();

@@ -3392,6 +3392,13 @@ export const ja: TranslationResources = {
             "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
           managedHint:
             "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          autoDownload: "デーモンの更新を自動ダウンロード",
+          autoDownloadHint:
+            "接続中にこのクライアントが新しいバージョンを確認し、ホストにダウンロードを依頼します。インストールは手動です。",
+          downloadReady:
+            "ホストに v{{version}} をダウンロードしました。インストールするとデーモンが再起動し、実行中のエージェントが一時中断します。",
+          installDownloaded: "インストールして再起動",
+          retryDownload: "再ダウンロード",
           phaseUploading: "Sending package",
           phaseVerifying: "Checking package",
           clientDownloading: "Downloading on this computer",

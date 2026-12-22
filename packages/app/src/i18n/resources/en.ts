@@ -3654,6 +3654,13 @@ export const en = {
             "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
           managedHint:
             "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          autoDownload: "Automatically download daemon updates",
+          autoDownloadHint:
+            "While connected, this client checks for new releases and asks this host to download them. Install when you're ready.",
+          downloadReady:
+            "v{{version}} is ready on the host. Installing restarts the daemon and briefly interrupts running agents.",
+          installDownloaded: "Install and restart",
+          retryDownload: "Retry download",
           phaseUploading: "Sending package",
           phaseVerifying: "Checking package",
           clientDownloading: "Downloading on this computer",

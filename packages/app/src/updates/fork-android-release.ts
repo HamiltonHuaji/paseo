@@ -1,12 +1,5 @@
-const FORK_RELEASE_API_URL = "https://api.github.com/repos/HamiltonHuaji/paseo/releases/latest";
+import { compareForkVersions, FORK_RELEASE_API_URL } from "./fork-release";
 const FORK_RELEASE_DOWNLOAD_PATH = "/HamiltonHuaji/paseo/releases/download/";
-
-interface ParsedVersion {
-  major: number;
-  minor: number;
-  patch: number;
-  beta: number | null;
-}
 
 export interface ForkAndroidRelease {
   latestVersion: string;
@@ -21,35 +14,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function toNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-function parseVersion(value: string): ParsedVersion | null {
-  const match = value
-    .trim()
-    .replace(/^v/i, "")
-    .match(/^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:-beta\.(?<beta>\d+))?$/);
-  if (!match?.groups) return null;
-
-  return {
-    major: Number(match.groups.major),
-    minor: Number(match.groups.minor),
-    patch: Number(match.groups.patch),
-    beta: match.groups.beta === undefined ? null : Number(match.groups.beta),
-  };
-}
-
-export function compareForkAndroidVersions(left: string, right: string): number | null {
-  const parsedLeft = parseVersion(left);
-  const parsedRight = parseVersion(right);
-  if (!parsedLeft || !parsedRight) return null;
-
-  for (const key of ["major", "minor", "patch"] as const) {
-    if (parsedLeft[key] !== parsedRight[key]) return parsedLeft[key] - parsedRight[key];
-  }
-  if (parsedLeft.beta === parsedRight.beta) return 0;
-  if (parsedLeft.beta === null) return 1;
-  if (parsedRight.beta === null) return -1;
-  return parsedLeft.beta - parsedRight.beta;
 }
 
 function parseTrustedUrl(
@@ -91,9 +55,7 @@ export async function checkForkAndroidRelease(
 
   const tag = toNonEmptyString(value.tag_name);
   const latestVersion = tag?.replace(/^v/i, "") ?? null;
-  const comparison = latestVersion
-    ? compareForkAndroidVersions(latestVersion, currentVersion)
-    : null;
+  const comparison = latestVersion ? compareForkVersions(latestVersion, currentVersion) : null;
   const releaseUrl = parseTrustedUrl(
     value.html_url,
     "github.com",

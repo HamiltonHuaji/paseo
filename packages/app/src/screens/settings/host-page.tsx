@@ -405,6 +405,7 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const host = useHostProfile(serverId);
   const isLocalDaemon = useIsLocalDaemon(serverId);
+  const supportsDownload = useHostFeature(serverId, "daemonUpdateDownload");
 
   if (!host) {
     return <HostNotFound />;
@@ -418,7 +419,9 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
 
       {isLocalDaemon ? <LocalDaemonSection /> : null}
 
-      {!isLocalDaemon ? <UpdateDaemonCard key={host.serverId} host={host} /> : null}
+      {!isLocalDaemon || supportsDownload ? (
+        <UpdateDaemonCard key={host.serverId} host={host} />
+      ) : null}
 
       <HostAgentRuntimeSection serverId={serverId} />
 

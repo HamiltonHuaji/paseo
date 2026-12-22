@@ -58,10 +58,27 @@ the supervisor's startup environment and loads code from the updated package pat
 process itself remains in memory; a release that changes supervisor behavior still requires one
 full external daemon restart or a host reboot after the package update.
 
+## Automatic downloads
+
+In the host's Daemon settings, enable **Automatically download daemon updates** on each client
+that should check for this host. The switch defaults to off. It appears for a standalone fork
+host advertising `daemonUpdateDownload` to a client with update permission. Older hosts need
+one manual update first.
+
+The connected client checks GitHub on connection and every six hours while active. It shares
+release metadata across hosts for 15 minutes. The daemon only fetches the specified tag's
+archive. Disconnecting or switching off future checks leaves an accepted download running.
+Cancel it from the update card if needed.
+
+The verified archive under `PASEO_HOME/cache/daemon-update` survives a worker restart.
+**Install and restart** authorizes installation of the displayed package in one click. The host
+rechecks the selected digest and package before running npm. Host-specific dependencies may still
+need network access. A later download replaces the cached package after verification.
+
 ## Explicit self-update contract
 
 After the user confirms **Update daemon** for a standalone fork daemon, install that distribution
-from its release URL or a complete client-supplied release archive. Do not gate the request or installation on the app version, the running
+from its release URL, the selected cached package or a complete client-supplied release archive. Do not gate the request or installation on the app version, the running
 worker version, the global npm package version, whether any two of those versions match, whether
 the target version is newer, or whether the worker still resides under the current npm package
 directory. npm may replace that directory while the old worker remains alive; same-version

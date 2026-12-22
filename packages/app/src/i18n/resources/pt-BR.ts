@@ -3407,6 +3407,13 @@ export const ptBR: TranslationResources = {
             "Download the latest daemon package on this computer and send it through the current connection. The daemon installs dependencies on its own host.",
           managedHint:
             "Updates keep running if you disconnect. You can return to inspect or cancel the current task.",
+          autoDownload: "Baixar atualizações do daemon automaticamente",
+          autoDownloadHint:
+            "Enquanto estiver conectado, este cliente verifica se há novas versões e pede ao host que as baixe. Você escolhe quando instalar.",
+          downloadReady:
+            "A versão v{{version}} está pronta no host. A instalação reinicia o daemon e interrompe brevemente os agentes em execução.",
+          installDownloaded: "Instalar e reiniciar",
+          retryDownload: "Tentar baixar novamente",
           phaseUploading: "Sending package",
           phaseVerifying: "Checking package",
           clientDownloading: "Downloading on this computer",

@@ -8,7 +8,10 @@ import {
 } from "./daemon-self-updater.js";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 
-type UpdateControls = Pick<DaemonSelfUpdater, "update" | "getStatus" | "cancel" | "transfer">;
+type UpdateControls = Pick<
+  DaemonSelfUpdater,
+  "update" | "getStatus" | "cancel" | "transfer" | "download" | "getDownloadedPackage"
+>;
 
 type DaemonUpdateControl = Extract<
   SessionInboundMessage,
@@ -16,6 +19,7 @@ type DaemonUpdateControl = Extract<
     type:
       | "daemon.update.status.request"
       | "daemon.update.cancel.request"
+      | "daemon.update.download.request"
       | "daemon.update.transfer.request";
   }
 >;
@@ -71,6 +75,7 @@ export class DaemonSelfUpdateSessionController {
     if (
       msg.type === "daemon.update.status.request" ||
       msg.type === "daemon.update.cancel.request" ||
+      msg.type === "daemon.update.download.request" ||
       msg.type === "daemon.update.transfer.request"
     )
       return this.handleControl(msg);
@@ -83,9 +88,12 @@ export class DaemonSelfUpdateSessionController {
   private async handleControl(msg: DaemonUpdateControl): Promise<void> {
     try {
       if (msg.type === "daemon.update.status.request") {
+        const downloadedPackage = this.desktopManaged
+          ? null
+          : await this.updater.getDownloadedPackage();
         this.emit({
           type: "daemon.update.status.response",
-          payload: { requestId: msg.requestId, job: this.updater.getStatus() },
+          payload: { requestId: msg.requestId, job: this.updater.getStatus(), downloadedPackage },
         });
       } else if (msg.type === "daemon.update.cancel.request") {
         const job = await this.updater.cancel(msg.jobId);
@@ -95,6 +103,14 @@ export class DaemonSelfUpdateSessionController {
         });
       } else {
         if (this.desktopManaged) throw new Error("This daemon is managed by Paseo Desktop");
+        if (msg.type === "daemon.update.download.request") {
+          const job = this.updater.download(msg.package);
+          this.emit({
+            type: "daemon.update.download.response",
+            payload: { requestId: msg.requestId, job },
+          });
+          return;
+        }
         const job = await this.updater.transfer(msg.transfer);
         this.emit({
           type: "daemon.update.transfer.response",
@@ -120,6 +136,7 @@ export class DaemonSelfUpdateSessionController {
 
     try {
       const result = await this.updater.update({
+        ...(msg.downloadedSha256 !== undefined ? { downloadedSha256: msg.downloadedSha256 } : {}),
         ...(msg.uploadId ? { uploadId: msg.uploadId } : {}),
         daemonVersion: previousVersion,
         desktopManaged: this.desktopManaged,
