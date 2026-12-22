@@ -395,6 +395,27 @@ describe("native Antigravity request lifetime", () => {
 });
 
 describe("native Antigravity history", () => {
+  it("keeps execution metadata out of history pages, the live stream and input checks", async () => {
+    const runtime = await fixture(Array.from({ length: 105 }, (_, i) => user(String(i))));
+    const { session } = await sessionFor(runtime);
+    const history = await Array.fromAsync(session.streamHistory());
+    expect(history).toHaveLength(105);
+    expect(history[0]).toMatchObject({ item: { text: "0" } });
+    expect(history.at(-1)).toMatchObject({ item: { text: "104" } });
+    await session.startTurn("Continue");
+    expect(runtime.sendCount).toBe(1);
+    const reads = runtime.calls.filter(({ method }) => method === "StreamAgentStateUpdates");
+    expect(reads.length).toBeGreaterThanOrEqual(6);
+    for (const { body } of reads) {
+      expect(body).toMatchObject({
+        disableRehydration: true,
+        trajectoryVerbosity: "CLIENT_TRAJECTORY_VERBOSITY_FULL",
+        initialGeneratorMetadatasPageBounds: { startIndex: 0, endIndexExclusive: 0 },
+        initialExecutorMetadatasPageBounds: { startIndex: 0, endIndexExclusive: 0 },
+      });
+    }
+  });
+
   it("reads an active conversation on its existing Hub without owning or stopping it", async () => {
     const runtime = await fixture([user("existing history"), assistant("existing answer")]);
     const { session, hub } = await sessionFor(runtime);
@@ -998,7 +1019,14 @@ describe("native Antigravity input and runtime", () => {
 async function multiConversationHub(
   options: { failForkHistory?: boolean; dropForkResponse?: boolean } = {},
 ) {
-  const conversations = new Map<string, { trajectoryId: string; steps: NativeStep[] }>();
+  const conversations = new Map<
+    string,
+    {
+      trajectoryId: string;
+      steps: NativeStep[];
+      backgroundTasksUpdate?: NativeState["backgroundTasksUpdate"];
+    }
+  >();
   const parents = new Map<
     string,
     { conversationId: string; trajectoryId: string; stepIndex: number; referenceType: string }
@@ -1031,7 +1059,8 @@ async function multiConversationHub(
       status: "CASCADE_RUN_STATUS_IDLE",
       executableStatus: "CASCADE_RUN_STATUS_IDLE",
       executorLoopStatus: "CASCADE_RUN_STATUS_IDLE",
-      fullyIdle: true,
+      fullyIdle: !conv.backgroundTasksUpdate?.totalLength,
+      backgroundTasksUpdate: conv.backgroundTasksUpdate,
       mainTrajectoryUpdate: {
         parentReferences: parents.has(id) ? [parents.get(id)!] : [],
         stepsUpdate: {
@@ -1530,6 +1559,53 @@ describe("shared native Antigravity Hub", () => {
     expect(openHub).not.toHaveBeenCalled();
     const { session } = await sessionFor(await fixture());
     await expect(session.listCommands()).resolves.toEqual([]);
+  });
+
+  it("forks a finished reply while its scheduler stays on the source only", async () => {
+    const hub = await multiConversationHub();
+    const client = new AntigravityClient({
+      logger: pino({ enabled: false }),
+      openHub: async () => hub,
+    });
+    releases.push(() => client.shutdown());
+    const config = { provider: "antigravity", cwd: "/workspace", model: "test" };
+    const source = await client.createSession(config);
+    const conversation = hub.conversations.get(source.id)!;
+    const command: NativeStep = {
+      type: "CORTEX_STEP_TYPE_GENERIC",
+      status: "CORTEX_STEP_STATUS_RUNNING",
+      metadata: { toolCall: { id: "schedule-call", name: "run_command" } },
+      taskDetails: { id: "scheduler" },
+    };
+    conversation.steps.push(user("Launch scheduler"), command, assistant("Started"));
+    const reader = await client.openHistoryReader(source.describePersistence(), config);
+    const page = await reader.readBefore();
+    await reader.close();
+    const fork = () =>
+      client.forkSession(source, {
+        boundaryMessageId: page.entries.at(-1)!.providerMessageId!,
+        targetConfig: config,
+      });
+    conversation.backgroundTasksUpdate = {
+      indices: [0],
+      backgroundTasks: [{ taskSnapshot: { taskId: "unrelated" } }],
+      totalLength: 1,
+    };
+    await expect(fork()).rejects.toThrow("not complete");
+    conversation.backgroundTasksUpdate.backgroundTasks = [
+      { taskSnapshot: { taskId: "scheduler", toolName: "run_command" } },
+    ];
+    const branch = await fork();
+    await expect(branch.run("Another topic")).resolves.toMatchObject({
+      finalText: "Reply on " + branch.id,
+    });
+    expect(await branch.canStopRuntime()).toBe(true);
+    expect(await source.canStopRuntime()).toBe(false);
+    expect(conversation.steps).toHaveLength(3);
+    expect(command.status).toBe("CORTEX_STEP_STATUS_RUNNING");
+    await expect(
+      source.revertConversation({ messageId: page.entries[0]!.providerMessageId! }),
+    ).rejects.toThrow("Fork");
   });
 
   it("reports the created native identity when opening a fork fails and keeps its source usable", async () => {

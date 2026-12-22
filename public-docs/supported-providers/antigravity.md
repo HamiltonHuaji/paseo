@@ -53,9 +53,12 @@ its turn semantics differ from Codex's live turn steering.
 
 ## History and branches
 
-You can import native CLI conversations, browse archived history, fork a completed historical
-turn, and rewind before a user turn. Forking uses the same working directory and leaves workspace
-files alone. Rewind creates a native branch and keeps the previous branch available for recovery.
+You can import native CLI conversations and browse archived history. To discuss another topic
+while a background task runs, fork a completed reply. The task stays with the source conversation.
+Both branches share the working directory. Forking leaves workspace files alone.
+
+Rewind moves the conversation to a new branch before a user turn and keeps the previous branch
+available for recovery. Wait for pending messages and background tasks to finish before rewinding.
 Closing the client does not stop the agent. Closing or recycling an owned runtime keeps the native
 history and artifacts.
 

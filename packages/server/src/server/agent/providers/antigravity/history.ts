@@ -16,6 +16,10 @@ import {
 } from "./native-schema.js";
 
 export const HISTORY_PAGE_SIZE = 50;
+interface StepBounds {
+  startIndex: number;
+  endIndexExclusive?: number;
+}
 const MessageIdentity = z.object({
   conversationId: z.string(),
   trajectoryId: z.string(),
@@ -71,25 +75,44 @@ export function indexedSteps(state: NativeState): Array<{ index: number; step: N
     .sort((a, b) => a.index - b.index);
 }
 
-export async function readState(
+export function streamState(
   rpc: AntigravityRpc,
   conversationId: string,
-  bounds: { startIndex: number; endIndexExclusive?: number } = { startIndex: -HISTORY_PAGE_SIZE },
-  signal?: AbortSignal,
-): Promise<NativeState> {
-  // Reading even an archived or interrupted session must never rehydrate its executor.
-  const stream = rpc.stream({
+  signal: AbortSignal,
+  bounds: StepBounds = { startIndex: -HISTORY_PAGE_SIZE },
+) {
+  // The Hub returns both entire execution logs on every page unless bounded
+  // separately. Paseo only consumes the metadata attached to individual steps.
+  const emptyPage = { startIndex: 0, endIndexExclusive: 0 };
+  return rpc.stream({
     method: "StreamAgentStateUpdates",
     body: {
       conversationId,
       subscriberId: randomUUID(),
       disableRehydration: true,
       initialStepsPageBounds: bounds,
+      initialGeneratorMetadatasPageBounds: emptyPage,
+      initialExecutorMetadatasPageBounds: emptyPage,
       trajectoryVerbosity: "CLIENT_TRAJECTORY_VERBOSITY_FULL",
     },
     schema: StateResponse,
-    signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
+    signal,
   });
+}
+
+export async function readState(
+  rpc: AntigravityRpc,
+  conversationId: string,
+  bounds?: StepBounds,
+  signal?: AbortSignal,
+): Promise<NativeState> {
+  const deadline = AbortSignal.timeout(30_000);
+  const stream = streamState(
+    rpc,
+    conversationId,
+    signal ? AbortSignal.any([deadline, signal]) : deadline,
+    bounds,
+  );
   try {
     const first = await stream.next();
     if (first.done) throw new Error("Antigravity returned no history snapshot");
@@ -292,6 +315,20 @@ export async function resolveBoundary(
   return { state, ...item, turnStart: turn.startStepIndex, turnEnd };
 }
 
+function isBackgroundStep(state: NativeState, step: NativeStep): boolean {
+  if (step.status !== "CORTEX_STEP_STATUS_RUNNING") return false;
+  const taskId = step.taskDetails?.id;
+  const callId = step.metadata?.toolCall?.id;
+  // A historical task ID alone cannot prove that this step left the foreground.
+  return (
+    state.backgroundTasksUpdate?.backgroundTasks.some((task) => {
+      if (!task.taskSnapshot?.taskId) return false;
+      if (taskId) return task.taskSnapshot.taskId === taskId;
+      return Boolean(callId && task.step?.metadata?.toolCall?.id === callId);
+    }) ?? false
+  );
+}
+
 export async function completedBoundary(
   rpc: AntigravityRpc,
   conversationId: string,
@@ -304,10 +341,15 @@ export async function completedBoundary(
   }
   for (let start = boundary.turnStart; start <= boundary.turnEnd; start += HISTORY_PAGE_SIZE) {
     const end = Math.min(boundary.turnEnd + 1, start + HISTORY_PAGE_SIZE);
-    const page = indexedSteps(
-      await readState(rpc, conversationId, { startIndex: start, endIndexExclusive: end }),
-    );
-    if (page.length !== end - start || page.some(({ step }) => !isTerminal(step))) {
+    const state = await readState(rpc, conversationId, {
+      startIndex: start,
+      endIndexExclusive: end,
+    });
+    const page = indexedSteps(state);
+    if (
+      page.length !== end - start ||
+      page.some(({ step }) => !isTerminal(step) && !isBackgroundStep(state, step))
+    ) {
       throw new Error("The selected native turn is not complete");
     }
   }

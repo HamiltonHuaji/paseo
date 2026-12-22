@@ -40,13 +40,13 @@ import {
   readState,
   resolveBoundary,
   stepItems,
+  streamState,
 } from "./history.js";
 import type { AntigravityHub } from "./hub.js";
 import {
   EmptyResponse,
   type NativeState,
   type NativeStep,
-  StateResponse,
   isTerminal,
   nativeError,
   foregroundIdle,
@@ -471,18 +471,7 @@ export class AntigravitySession implements AgentSession {
     cache: Map<number, NativeStep>,
     child: boolean,
   ): Promise<void> {
-    const stream = this.hub.rpc.stream({
-      method: "StreamAgentStateUpdates",
-      body: {
-        conversationId,
-        subscriberId: randomUUID(),
-        disableRehydration: true,
-        initialStepsPageBounds: { startIndex: -HISTORY_PAGE_SIZE },
-        trajectoryVerbosity: "CLIENT_TRAJECTORY_VERBOSITY_FULL",
-      },
-      schema: StateResponse,
-      signal: this.observerAbort.signal,
-    });
+    const stream = streamState(this.hub.rpc, conversationId, this.observerAbort.signal);
     for await (const { update } of stream) {
       if (update.conversationId !== conversationId)
         throw new Error("Native subscription changed conversation");
@@ -1185,7 +1174,9 @@ export class AntigravitySession implements AgentSession {
   }): Promise<{ rollback: () => Promise<void> }> {
     this.requireInteractive();
     if (!(await this.canStopRuntime()))
-      throw new Error("Stop Antigravity and its background work before rewinding");
+      throw new Error(
+        "Rewind requires an idle Antigravity session with no pending messages or background tasks. Fork a completed turn to keep work running on the original branch.",
+      );
     const boundary = await resolveBoundary(this.hub.rpc, this.id, input.messageId);
     if (!boundary.step.userInput) throw new Error("Rewind requires a native user message");
     const previous = this.describePersistence();
