@@ -1,6 +1,7 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
+import type { AgentRewindPhase } from "@getpaseo/protocol/messages";
 import { useToast } from "@/contexts/toast-context";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { RewindMode } from "./use-rewind-capabilities";
@@ -23,11 +24,13 @@ interface RewindAgentInput {
 export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
   rewindAgent: (input: RewindAgentInput) => Promise<void>;
   isPending: boolean;
+  pendingPhase: AgentRewindPhase | null;
 } {
   const toast = useToast();
   const { t } = useTranslation();
   const composerRestore = useRewindComposerRestore();
   const queryClient = useQueryClient();
+  const [pendingPhase, setPendingPhase] = useState<AgentRewindPhase | null>(null);
   const mutationKey = useMemo(
     () => ["agent-rewind", input.serverId, input.agentId],
     [input.serverId, input.agentId],
@@ -39,7 +42,12 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
       if (!input.client || !input.agentId || !input.messageId) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      await input.client.rewindAgent(input.agentId, input.messageId, mode);
+      setPendingPhase("accepted");
+      await input.client.rewindAgent(input.agentId, input.messageId, mode, {
+        onProgress: ({ phase }) => {
+          setPendingPhase(phase);
+        },
+      });
       if (mode !== "files") {
         if (!input.serverId) throw new Error(t("common.errors.daemonClientUnavailable"));
         useSessionStore
@@ -56,6 +64,9 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : t("rewind.errors.failed"));
     },
+    onSettled: () => {
+      setPendingPhase(null);
+    },
   });
 
   const rewindAgent = useCallback(
@@ -71,5 +82,6 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
   return {
     rewindAgent,
     isPending,
+    pendingPhase,
   };
 }

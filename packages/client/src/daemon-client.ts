@@ -63,6 +63,7 @@ import {
   DaemonUpdateResponseSchema,
   SessionInboundMessageSchema,
   type AgentActiveTurnBehavior,
+  type AgentRewindUpdateMessage,
   type ServerInfoStatusPayload,
 } from "@getpaseo/protocol/messages";
 import { validateWSOutboundMessage } from "@getpaseo/protocol/validation/ws-outbound";
@@ -1111,6 +1112,7 @@ interface Waiter<T> {
 interface WaitHandle<T> {
   promise: Promise<T>;
   cancel: (error: Error) => void;
+  resetTimeout: () => void;
 }
 
 interface WaitOptions {
@@ -2555,13 +2557,15 @@ export class DaemonClient {
     timeout?: number;
     signal?: AbortSignal;
     select: (msg: SessionOutboundMessage) => T | null;
+    /** Return true for a correlated progress/heartbeat frame to renew the liveness timeout. */
+    onActivity?: (msg: SessionOutboundMessage) => boolean;
     options?: { skipQueue?: boolean };
     /** Sends the request in another form, such as a binary frame; defaults to `message`. */
     transmit?: () => Promise<void>;
   }): Promise<T> {
     const wire = this.owned.prepareRequest(params.message);
     const timeout = params.timeout ?? DEFAULT_SESSION_RPC_TIMEOUT_MS;
-    const { promise, cancel } = this.waitForWithCancel<RpcWaitResult<T>>(
+    const { promise, cancel, resetTimeout } = this.waitForWithCancel<RpcWaitResult<T>>(
       (msg) => {
         if (msg.type === "rpc_error" && msg.payload.requestId === params.requestId) {
           return {
@@ -2575,7 +2579,11 @@ export class DaemonClient {
             }),
           };
         }
-        const value = params.select(wire.receive(msg));
+        const received = wire.receive(msg);
+        if (params.onActivity?.(received)) {
+          resetTimeout();
+        }
+        const value = params.select(received);
         if (value === null) {
           return null;
         }
@@ -5059,6 +5067,11 @@ export class DaemonClient {
     agentId: string,
     messageId: string,
     mode: "conversation" | "files" | "both",
+    options?: {
+      onProgress?: (update: AgentRewindUpdateMessage["payload"]) => void;
+      timeoutMs?: number;
+      signal?: AbortSignal;
+    },
   ): Promise<AgentRewindResponseMessage["payload"]> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -5071,7 +5084,16 @@ export class DaemonClient {
     const payload = await this.sendRequest({
       requestId,
       message,
+      timeout: options?.timeoutMs,
+      signal: options?.signal,
       options: { skipQueue: true },
+      onActivity: (msg) => {
+        if (msg.type !== "agent.rewind.update" || msg.payload.requestId !== requestId) {
+          return false;
+        }
+        options?.onProgress?.(msg.payload);
+        return true;
+      },
       select: (msg) => {
         if (msg.type !== "agent.rewind.response") {
           return null;
@@ -9120,6 +9142,8 @@ export class DaemonClient {
     let settled = false;
     let rejectFn: ((error: Error) => void) | null = null;
 
+    let armTimeout: (() => ReturnType<typeof setTimeout> | null) | null = null;
+
     const promise = new Promise<T>((resolve, reject) => {
       const wrappedResolve = (value: T) => {
         if (settled) return;
@@ -9133,7 +9157,7 @@ export class DaemonClient {
       };
       rejectFn = wrappedReject;
 
-      const timeoutHandle =
+      armTimeout = () =>
         timeout > 0
           ? setTimeout(() => {
               if (waiter) {
@@ -9142,6 +9166,8 @@ export class DaemonClient {
               wrappedReject(timeoutError);
             }, timeout)
           : null;
+
+      const timeoutHandle = armTimeout();
 
       waiter = {
         predicate,
@@ -9153,6 +9179,16 @@ export class DaemonClient {
       };
       this.waiters.add(waiter);
     });
+
+    const resetTimeout = () => {
+      if (settled || !waiter || !armTimeout || timeout <= 0) {
+        return;
+      }
+      if (waiter.timeoutHandle) {
+        clearTimeout(waiter.timeoutHandle);
+      }
+      waiter.timeoutHandle = armTimeout();
+    };
 
     const cancel = (error: Error) => {
       if (settled) {
@@ -9179,7 +9215,7 @@ export class DaemonClient {
       });
     };
 
-    return { promise, cancel };
+    return { promise, cancel, resetTimeout };
   }
 }
 

@@ -2226,6 +2226,14 @@ export const es: TranslationResources = {
     errors: {
       failed: "No se pudo rebobinar el agente",
     },
+    progress: {
+      accepted: "Iniciando rebobinado…",
+      stopping_run: "Deteniendo el turno activo…",
+      creating_branch: "Creando rama nativa…",
+      confirming_branch: "Confirmando rama nativa…",
+      switching_branch: "Cambiando a la rama rebobinada…",
+      hydrating_history: "Cargando historial rebobinado…",
+    },
   },
   diffViewer: {
     empty: "No hay cambios para mostrar",

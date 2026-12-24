@@ -13,12 +13,14 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type RewindMode, useRewindMenuItems } from "./use-rewind-capabilities";
 import type { AgentCapabilityFlags } from "@getpaseo/protocol/agent-types";
+import type { AgentRewindPhase } from "@getpaseo/protocol/messages";
 
 interface RewindMenuProps {
   capabilities: AgentCapabilityFlags;
   rewoundText: string;
   onRewind: (input: { mode: RewindMode; rewoundText: string }) => Promise<void> | void;
   isPending?: boolean;
+  pendingPhase?: AgentRewindPhase | null;
   testID?: string;
 }
 
@@ -38,6 +40,7 @@ export const RewindMenu = memo(function RewindMenu({
   rewoundText,
   onRewind,
   isPending: isPendingProp = false,
+  pendingPhase = null,
   testID = "rewind-menu",
 }: RewindMenuProps) {
   const { theme } = useUnistyles();
@@ -114,7 +117,11 @@ export const RewindMenu = memo(function RewindMenu({
       </Tooltip>
       <DropdownMenuContent align="end" minWidth={220} side="bottom" testID={`${testID}-content`}>
         <View style={styles.warningHeader}>
-          <Text style={styles.warningText}>{t("rewind.warning")}</Text>
+          <Text style={styles.warningText}>
+            {pendingMode !== null && pendingPhase
+              ? t(`rewind.progress.${pendingPhase}`)
+              : t("rewind.warning")}
+          </Text>
         </View>
         <DropdownMenuSeparator />
         {items.map((item) => (

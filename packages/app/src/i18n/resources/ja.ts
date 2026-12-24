@@ -2193,6 +2193,14 @@ export const ja: TranslationResources = {
     errors: {
       failed: "エージェントの巻き戻しに失敗しました",
     },
+    progress: {
+      accepted: "巻き戻しを開始しています…",
+      stopping_run: "実行中のターンを停止しています…",
+      creating_branch: "ネイティブブランチを作成しています…",
+      confirming_branch: "ネイティブブランチを確認しています…",
+      switching_branch: "巻き戻し先ブランチに切り替えています…",
+      hydrating_history: "巻き戻し後の履歴を読み込んでいます…",
+    },
   },
   diffViewer: {
     empty: "表示する変更がありません",

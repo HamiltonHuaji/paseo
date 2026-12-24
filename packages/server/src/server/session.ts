@@ -6062,9 +6062,41 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "agent.rewind.request" }>,
     source?: object,
   ): Promise<void> {
+    const emitProgress = source
+      ? this.supportsForSource(CLIENT_CAPS.agentRewindProgress, source)
+      : this.supports(CLIENT_CAPS.agentRewindProgress);
+    let currentPhase:
+      | "accepted"
+      | "stopping_run"
+      | "creating_branch"
+      | "confirming_branch"
+      | "switching_branch"
+      | "hydrating_history" = "accepted";
+    let settled = false;
+    const sendProgress = (phase: typeof currentPhase) => {
+      if (!emitProgress || settled) return;
+      currentPhase = phase;
+      this.emitForSource(
+        {
+          type: "agent.rewind.update",
+          payload: {
+            requestId: msg.requestId,
+            agentId: msg.agentId,
+            phase,
+          },
+        },
+        source,
+      );
+    };
+    const heartbeat = emitProgress ? setInterval(() => sendProgress(currentPhase), 15_000) : null;
+    heartbeat?.unref?.();
     try {
       this.rewindInitiators.set(msg.agentId, source);
-      await this.agentManager.rewind(msg.agentId, msg.messageId, msg.mode);
+      await this.agentManager.rewind(msg.agentId, msg.messageId, msg.mode, {
+        onPhase: sendProgress,
+      });
+      settled = true;
+      if (heartbeat) clearInterval(heartbeat);
       this.emitForSource(
         {
           type: "agent.rewind.response",
@@ -6078,6 +6110,8 @@ export class Session {
         source,
       );
     } catch (error) {
+      settled = true;
+      if (heartbeat) clearInterval(heartbeat);
       this.emitForSource(
         {
           type: "agent.rewind.response",
@@ -6091,7 +6125,11 @@ export class Session {
         source,
       );
     } finally {
-      this.rewindInitiators.delete(msg.agentId);
+      settled = true;
+      if (heartbeat) clearInterval(heartbeat);
+      if (this.rewindInitiators.get(msg.agentId) === source) {
+        this.rewindInitiators.delete(msg.agentId);
+      }
     }
   }
 

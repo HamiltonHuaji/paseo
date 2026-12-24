@@ -42,7 +42,7 @@ import {
 import type { Logger } from "pino";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
-import type { AgentConversationForkSource } from "@getpaseo/protocol/messages";
+import type { AgentConversationForkSource, AgentRewindPhase } from "@getpaseo/protocol/messages";
 import { z } from "zod";
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
 
@@ -1025,6 +1025,17 @@ export class AgentManager {
   >();
   private readonly collectingRuntimes = new Set<string>();
   private readonly lifecycleMutationTails = new Map<string, Promise<void>>();
+  private readonly inFlightRewinds = new Map<
+    string,
+    {
+      messageId: string;
+      providerMessageId: string;
+      mode: RewindMode;
+      phase: AgentRewindPhase;
+      promise: Promise<void>;
+      listeners: Set<(phase: AgentRewindPhase) => void>;
+    }
+  >();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   private readonly registeringAgentIds = new Map<string, number>();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
@@ -5148,30 +5159,100 @@ export class AgentManager {
     if (agent.lastAssistantMessageAt !== previousReply) this.emitState(agent);
   }
 
-  async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
+  async rewind(
+    agentId: string,
+    messageId: string,
+    mode: RewindMode,
+    options?: { onPhase?: (phase: AgentRewindPhase) => void },
+  ): Promise<void> {
+    const existing = this.inFlightRewinds.get(agentId);
+    if (existing) {
+      const submittedRow = this.timelineStore.has(agentId)
+        ? this.timelineStore
+            .getRows(agentId)
+            .find(
+              (row) =>
+                row.item.type === "user_message" &&
+                row.item.messageId === messageId &&
+                row.item.clientMessageId === messageId,
+            )
+        : undefined;
+      const providerMessageId = submittedRow?.providerMessageId ?? messageId;
+      if (
+        (existing.messageId === messageId || existing.providerMessageId === providerMessageId) &&
+        existing.mode === mode
+      ) {
+        if (options?.onPhase) {
+          existing.listeners.add(options.onPhase);
+          options.onPhase(existing.phase);
+        }
+        try {
+          return await existing.promise;
+        } finally {
+          if (options?.onPhase) existing.listeners.delete(options.onPhase);
+        }
+      }
+      throw new Error("A rewind is already in progress for this agent");
+    }
+
+    const listeners = new Set<(phase: AgentRewindPhase) => void>();
+    if (options?.onPhase) listeners.add(options.onPhase);
+    const entry = {
+      messageId,
+      providerMessageId: messageId,
+      mode,
+      phase: "accepted" as AgentRewindPhase,
+      promise: Promise.resolve(),
+      listeners,
+    };
+    const emitPhase = (phase: AgentRewindPhase) => {
+      entry.phase = phase;
+      for (const listener of entry.listeners) listener(phase);
+    };
+
     // A resident session must acquire its rewind lock without yielding. A queued close
     // or archive owns the runtime until its lifecycle operation has settled.
     const live = this.agents.get(agentId);
-    if (
-      live &&
-      !this.lifecycleMutationTails.has(agentId) &&
-      !this.historySessions.has(live.session)
-    ) {
-      return this.rewindSession(live, messageId, mode);
+    const runRewind = () =>
+      live && !this.lifecycleMutationTails.has(agentId) && !this.historySessions.has(live.session)
+        ? this.rewindSession(live, messageId, mode, emitPhase, (resolvedId) => {
+            entry.providerMessageId = resolvedId;
+          })
+        : this.runLifecycleMutation(agentId, async () =>
+            this.rewindSession(
+              await this.ensureInteractiveSessionUnlocked(agentId, true),
+              messageId,
+              mode,
+              emitPhase,
+              (resolvedId) => {
+                entry.providerMessageId = resolvedId;
+              },
+            ),
+          );
+
+    this.inFlightRewinds.set(agentId, entry);
+    emitPhase("accepted");
+
+    const promise = runRewind().finally(() => {
+      if (this.inFlightRewinds.get(agentId) === entry) {
+        this.inFlightRewinds.delete(agentId);
+      }
+    });
+    entry.promise = promise;
+
+    try {
+      return await promise;
+    } finally {
+      if (options?.onPhase) entry.listeners.delete(options.onPhase);
     }
-    return this.runLifecycleMutation(agentId, async () =>
-      this.rewindSession(
-        await this.ensureInteractiveSessionUnlocked(agentId, true),
-        messageId,
-        mode,
-      ),
-    );
   }
 
   private async rewindSession(
     agent: ActiveManagedAgent,
     messageId: string,
     mode: RewindMode,
+    emitPhase: (phase: AgentRewindPhase) => void,
+    onResolvedMessageId?: (providerMessageId: string) => void,
   ): Promise<void> {
     const agentId = agent.id;
     const submittedRow = this.timelineStore
@@ -5186,15 +5267,16 @@ export class AgentManager {
       throw new Error("Cannot rewind before the provider acknowledges the submitted prompt");
     }
     const providerMessageId = submittedRow?.providerMessageId ?? messageId;
+    onResolvedMessageId?.(providerMessageId);
 
     if (this.hasInFlightRun(agentId)) {
+      emitPhase("stopping_run");
       await this.cancelAgentRunBefore(agentId, "rewind");
     }
 
     const previousPersistence = agent.persistence;
     const previousAliases = agent.providerSessionIds;
     const previousLineage = agent.sessionLineage;
-    const previousError = agent.lastError;
     const target = reserveRewindTarget(previousPersistence, mode, providerMessageId);
     let mutation: void | { rollback: () => Promise<void> } = undefined;
     const lock = this.runs.createPendingRun(agentId);
@@ -5221,12 +5303,24 @@ export class AgentManager {
         // Persist intent before replacing either provider identity or canonical history.
         await this.persistSnapshot(agent);
       }
+      let reportedProviderPhase = false;
+      const onProviderPhase = (
+        phase: "creating_branch" | "confirming_branch" | "switching_branch",
+      ) => {
+        reportedProviderPhase = true;
+        emitPhase(phase);
+      };
       mutation = await invokeRewindCapability(agent.session, {
         ...target,
         messageId: providerMessageId,
         mode,
+        onPhase: onProviderPhase,
       });
+      if (!reportedProviderPhase) {
+        emitPhase("switching_branch");
+      }
       if (mode !== "files") {
+        emitPhase("hydrating_history");
         await this.hydrateTimelineFromProvider(agentId, {
           force: true,
           broadcast: true,
@@ -5241,7 +5335,7 @@ export class AgentManager {
       // Rewind stages provider events under the run lock; publish its final state directly.
       this.refreshSessionPersistence(agent);
       await this.refreshSessionState(agent, { emit: false });
-      agent.lastError = previousError;
+      agent.lastError = undefined;
       if (mode !== "files") {
         agent.sessionLineage = [
           ...(previousLineage ?? []),

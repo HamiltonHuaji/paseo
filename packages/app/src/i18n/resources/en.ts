@@ -2228,6 +2228,14 @@ export const en = {
     errors: {
       failed: "Failed to rewind agent",
     },
+    progress: {
+      accepted: "Starting rewind…",
+      stopping_run: "Stopping active turn…",
+      creating_branch: "Creating native branch…",
+      confirming_branch: "Confirming native branch…",
+      switching_branch: "Switching to rewound branch…",
+      hydrating_history: "Loading rewound history…",
+    },
   },
   diffViewer: {
     empty: "No changes to display",

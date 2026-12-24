@@ -49,6 +49,11 @@ contract. Fork boundaries are inclusive native steps; a fork adds its own proven
 
 Fork and rewind reserve the native conversation ID before calling `StartCascade`.
 The last parent reference identifies the copied source trajectory and inclusive step.
+Do not abort `StartCascade` on a fixed short wall-clock timer: copying a long conversation
+on slow storage can take minutes, and HTTP cancellation leaves AGY holding its in-flight
+creation lock while aborting transcript pruning. Bound `StartCascade` by Hub process exit
+and `GetStatus` liveness probes, coalesce concurrent requests for the same reserved ID,
+and adopt an already-completed reserved branch before re-issuing `StartCascade`.
 A lost response can leave a finished branch on disk. Read the reserved ID through
 the owning Hub with rehydration disabled. For a boundary inherited from another
 branch, AGY can report the step's original owner in the last parent reference.

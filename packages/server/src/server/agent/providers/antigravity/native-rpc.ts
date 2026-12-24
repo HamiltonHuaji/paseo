@@ -24,7 +24,8 @@ export interface NativeRequest<T> {
   body: unknown;
   schema: z.ZodType<T>;
   signal?: AbortSignal;
-  timeoutMs?: number;
+  /** Wall-clock timeout in milliseconds; pass `null` to disable the fixed timer and rely on signals. */
+  timeoutMs?: number | null;
 }
 
 export class AntigravityRpc {
@@ -65,12 +66,12 @@ export class AntigravityRpc {
   }
 
   async call<T>(input: NativeRequest<T>): Promise<T> {
-    const timeoutMs = input.timeoutMs ?? 30_000;
-    const signal = AbortSignal.any([
-      this.options.signal,
-      AbortSignal.timeout(timeoutMs),
-      ...(input.signal ? [input.signal] : []),
-    ]);
+    const signals: AbortSignal[] = [this.options.signal];
+    if (input.timeoutMs !== null) {
+      signals.push(AbortSignal.timeout(input.timeoutMs ?? 30_000));
+    }
+    if (input.signal) signals.push(input.signal);
+    const signal = AbortSignal.any(signals);
     let response: IncomingMessage | undefined;
     try {
       response = await this.open({ ...input, streaming: false, signal });

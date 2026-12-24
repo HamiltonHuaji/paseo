@@ -10752,3 +10752,82 @@ test("TCP tunnel resets on data after FIN and surfaces failed sends", async () =
   await denied.whenClosed();
   expect(denied.getState().terminationReason).toBe("send_failed");
 });
+
+test("rewindAgent renews its liveness timeout on agent.rewind.update progress frames", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_rewind_progress",
+    logger: noopLogger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const phases: string[] = [];
+  const pending = client.rewindAgent("agent-1", "msg-1", "conversation", {
+    timeoutMs: 120,
+    onProgress: ({ phase }) => phases.push(phase),
+  });
+
+  const rewindReq = mock.sent
+    .filter((raw): raw is string => typeof raw === "string")
+    .map((raw) => JSON.parse(raw))
+    .find((msg) => msg.type === "session" && msg.message?.type === "agent.rewind.request");
+  expect(rewindReq).toBeDefined();
+  const requestId = rewindReq.message.requestId as string;
+
+  await new Promise((r) => setTimeout(r, 70));
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.rewind.update",
+      payload: { requestId, agentId: "agent-1", phase: "creating_branch" },
+    }),
+  );
+  await new Promise((r) => setTimeout(r, 70));
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.rewind.update",
+      payload: { requestId, agentId: "agent-1", phase: "hydrating_history" },
+    }),
+  );
+  await new Promise((r) => setTimeout(r, 70));
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.rewind.response",
+      payload: { requestId, agentId: "agent-1", ok: true, error: null },
+    }),
+  );
+
+  await expect(pending).resolves.toEqual({
+    requestId,
+    agentId: "agent-1",
+    ok: true,
+    error: null,
+  });
+  expect(phases).toEqual(["creating_branch", "hydrating_history"]);
+});
+
+test("rewindAgent still times out when no agent.rewind.update frames arrive", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_rewind_timeout",
+    logger: noopLogger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  await expect(
+    client.rewindAgent("agent-1", "msg-1", "conversation", { timeoutMs: 80 }),
+  ).rejects.toThrow("No response to agent.rewind.request after 80ms");
+});

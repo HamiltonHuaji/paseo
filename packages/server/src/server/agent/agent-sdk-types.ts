@@ -201,6 +201,7 @@ export interface AgentCapabilityFlags {
 
 export interface AgentConversationForkInput {
   nativeTargetId?: string;
+  reuseNativeTarget?: boolean;
   boundaryMessageId: string;
   targetConfig: AgentSessionConfig;
 }
@@ -857,7 +858,9 @@ export interface AgentSession {
   applyOptions?(options: ProviderOptions): Promise<Record<string, unknown> | void>;
   revertConversation?(input: {
     nativeTargetId?: string;
+    reuseNativeTarget?: boolean;
     messageId: string;
+    onPhase?: (phase: "creating_branch" | "confirming_branch" | "switching_branch") => void;
   }): Promise<void | { rollback: () => Promise<void> }>;
   revertFiles?(input: { messageId: string }): Promise<void>;
   revertBoth?(input: { messageId: string }): Promise<void>;

@@ -344,6 +344,7 @@ const OUTBOUND_PERMISSION = {
   "agent.background_work.list.response": "workspace.read",
   "agent.background_work.stop.response": ["workspace.write", "hub.execute"],
   "agent.background_work.update": "workspace.read",
+  "agent.rewind.update": "workspace.write",
   "agent.rewind.response": "workspace.write",
   "agent.skills.get_status.response": "daemon.read",
   "agent.skills.import_legacy_selection.response": "daemon.manage",

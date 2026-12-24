@@ -2169,6 +2169,14 @@ export const ar: TranslationResources = {
     errors: {
       failed: "فشل في إرجاع الوكيل",
     },
+    progress: {
+      accepted: "جارٍ بدء الترجيع…",
+      stopping_run: "جارٍ إيقاف الدورة الحالية…",
+      creating_branch: "جارٍ إنشاء فرع أصلي…",
+      confirming_branch: "جارٍ تأكيد الفرع الأصلي…",
+      switching_branch: "جارٍ التبديل إلى الفرع المُرجع…",
+      hydrating_history: "جارٍ تحميل السجل المُرجع…",
+    },
   },
   diffViewer: {
     empty: "لا توجد تغييرات للعرض",

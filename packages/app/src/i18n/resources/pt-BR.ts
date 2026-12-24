@@ -2210,6 +2210,14 @@ export const ptBR: TranslationResources = {
     errors: {
       failed: "Falha ao reverter agente",
     },
+    progress: {
+      accepted: "Iniciando reversão…",
+      stopping_run: "Interrompendo turno ativo…",
+      creating_branch: "Criando branch nativa…",
+      confirming_branch: "Confirmando branch nativa…",
+      switching_branch: "Alternando para a branch revertida…",
+      hydrating_history: "Carregando histórico revertido…",
+    },
   },
   diffViewer: {
     empty: "Nenhuma alteração para exibir",

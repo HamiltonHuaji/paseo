@@ -2223,6 +2223,14 @@ export const fr: TranslationResources = {
     errors: {
       failed: "Impossible de faire revenir l’agent en arrière",
     },
+    progress: {
+      accepted: "Démarrage du retour en arrière…",
+      stopping_run: "Arrêt du tour en cours…",
+      creating_branch: "Création de la branche native…",
+      confirming_branch: "Confirmation de la branche native…",
+      switching_branch: "Basculement vers la branche restaurée…",
+      hydrating_history: "Chargement de l’historique restauré…",
+    },
   },
   diffViewer: {
     empty: "Aucune modification à afficher",

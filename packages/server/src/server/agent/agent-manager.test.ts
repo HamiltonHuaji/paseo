@@ -17300,6 +17300,116 @@ test.each(["snapshot", "timeline"])(
   },
 );
 
+test("rewind coalesces concurrent retries, reports phases, rejects conflicting targets, and clears stale rewind errors", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-rewind-coalesce-"));
+  let releaseRevert!: () => void;
+  let revertCalls = 0;
+  let interruptCalls = 0;
+  let failOnce = true;
+
+  class SlowRewindSession extends TestAgentSession {
+    override readonly capabilities = { ...TEST_CAPABILITIES, supportsRewindConversation: true };
+    private threadId = "original";
+    override async interrupt(): Promise<void> {
+      interruptCalls += 1;
+      await super.interrupt();
+    }
+    async revertConversation(input: {
+      messageId: string;
+      onPhase?: (phase: "creating_branch" | "confirming_branch" | "switching_branch") => void;
+    }) {
+      revertCalls += 1;
+      input.onPhase?.("creating_branch");
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("transient rewind failure");
+      }
+      await new Promise<void>((resolve) => {
+        releaseRevert = resolve;
+      });
+      input.onPhase?.("switching_branch");
+      this.threadId = `rewound:${input.messageId}`;
+    }
+    override describePersistence() {
+      return { provider: this.provider, sessionId: this.threadId };
+    }
+    override async getRuntimeInfo() {
+      return { ...(await super.getRuntimeInfo()), sessionId: this.threadId };
+    }
+    override async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+      yield {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "assistant_message", text: this.threadId },
+      };
+    }
+  }
+
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig) {
+      return new SlowRewindSession(config);
+    }
+  })();
+  const storage = new AgentStorage(workdir, logger);
+  const timeline = new RecordingTimelineStore();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    durableTimelineStore: timeline,
+    logger,
+  });
+
+  try {
+    const source = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "workspace-a",
+    });
+    await manager.hydrateTimelineFromProvider(source.id);
+
+    // First attempt fails, leaving rewindPending + lastError.
+    await expect(manager.rewind(source.id, "msg-1", "conversation")).rejects.toThrow(
+      "transient rewind failure",
+    );
+    expect(manager.getAgent(source.id)?.lastError).toBe("transient rewind failure");
+
+    // Second attempt starts slow revert; concurrent retry for same target joins without interrupting.
+    const phasesA: string[] = [];
+    const phasesB: string[] = [];
+    const first = manager.rewind(source.id, "msg-1", "conversation", {
+      onPhase: (phase) => phasesA.push(phase),
+    });
+    await vi.waitFor(() => expect(phasesA).toContain("creating_branch"));
+
+    const second = manager.rewind(source.id, "msg-1", "conversation", {
+      onPhase: (phase) => phasesB.push(phase),
+    });
+    await expect(manager.rewind(source.id, "msg-2", "conversation")).rejects.toThrow(
+      "already in progress",
+    );
+
+    expect(revertCalls).toBe(2);
+    expect(interruptCalls).toBe(0);
+    expect(phasesB).toEqual(["creating_branch"]);
+
+    releaseRevert();
+    await Promise.all([first, second]);
+
+    expect(phasesA).toEqual([
+      "accepted",
+      "creating_branch",
+      "switching_branch",
+      "hydrating_history",
+    ]);
+    expect(phasesB).toEqual(["creating_branch", "switching_branch", "hydrating_history"]);
+    expect(manager.getAgent(source.id)?.persistence?.sessionId).toBe("rewound:msg-1");
+    expect(manager.getAgent(source.id)?.lastError).toBeUndefined();
+  } finally {
+    await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("session lineage reads native fixtures without a writer and retains missing, ambiguous, and foreign origins", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-lineage-fixture-"));
   const nativeDir = join(workdir, "sessions");

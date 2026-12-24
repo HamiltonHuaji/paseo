@@ -2501,12 +2501,31 @@ export const AgentDetachResponseMessageSchema = z.object({
 
 export const AgentRewindModeSchema = z.enum(["conversation", "files", "both"]);
 
+export const AgentRewindPhaseSchema = z.enum([
+  "accepted",
+  "stopping_run",
+  "creating_branch",
+  "confirming_branch",
+  "switching_branch",
+  "hydrating_history",
+]);
+export type AgentRewindPhase = z.infer<typeof AgentRewindPhaseSchema>;
+
 export const AgentRewindRequestMessageSchema = z.object({
   type: z.literal("agent.rewind.request"),
   agentId: z.string(),
   messageId: z.string(),
   mode: AgentRewindModeSchema,
   requestId: z.string(),
+});
+
+export const AgentRewindUpdateMessageSchema = z.object({
+  type: z.literal("agent.rewind.update"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    phase: AgentRewindPhaseSchema,
+  }),
 });
 
 export const AgentRewindResponseMessageSchema = z.object({
@@ -4394,6 +4413,8 @@ export const ServerInfoStatusPayloadSchema = z
         "terminal-grapheme-widths": z.boolean().optional(),
         // COMPAT(rewind): added in v0.1.X, drop the gate when floor >= v0.1.X.
         rewind: z.boolean().optional(),
+        // COMPAT(agentRewindProgress): added in v0.18.1012, remove gate after 2027-06-24.
+        agentRewindProgress: z.boolean().optional(),
         sessionLineage: z.boolean().optional(),
         // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
         agentTimelinePromptIndex: z.boolean().optional(),
@@ -8285,6 +8306,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentFeatureResponseMessageSchema,
   AgentConfigApplyResponseMessageSchema,
   AgentDetachResponseMessageSchema,
+  AgentRewindUpdateMessageSchema,
   AgentRewindResponseMessageSchema,
   UpdateAgentResponseMessageSchema,
   ProjectRenameResponseSchema,
@@ -8507,6 +8529,7 @@ export type SetAgentThinkingResponseMessage = z.infer<typeof SetAgentThinkingRes
 export type SetAgentFeatureResponseMessage = z.infer<typeof SetAgentFeatureResponseMessageSchema>;
 export type AgentConfigApplyResponseMessage = z.infer<typeof AgentConfigApplyResponseMessageSchema>;
 export type AgentDetachResponseMessage = z.infer<typeof AgentDetachResponseMessageSchema>;
+export type AgentRewindUpdateMessage = z.infer<typeof AgentRewindUpdateMessageSchema>;
 export type AgentRewindResponseMessage = z.infer<typeof AgentRewindResponseMessageSchema>;
 export type UpdateAgentResponseMessage = z.infer<typeof UpdateAgentResponseMessageSchema>;
 export type ProjectRenameResponse = z.infer<typeof ProjectRenameResponseSchema>;
@@ -8963,6 +8986,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.timelineReplacementInvalidation]: z.boolean().optional(),
       [CLIENT_CAPS.timelineNotifications]: z.boolean().optional(),
       [CLIENT_CAPS.backgroundAgents]: z.boolean().optional(),
+      [CLIENT_CAPS.agentRewindProgress]: z.boolean().optional(),
       [CLIENT_CAPS.browserHost]: BrowserAutomationHostCapabilitySchema.optional(),
     })
     .passthrough()

@@ -558,7 +558,10 @@ test("rewind routes replacement completion by source capability and subscription
   }
 
   for (const connected of [initiating, passive, unrelated, legacy]) connected.clear();
-  await initiating.client.rewindAgent(agent.id, target.item.messageId, "conversation");
+  const observedPhases: string[] = [];
+  await initiating.client.rewindAgent(agent.id, target.item.messageId, "conversation", {
+    onProgress: ({ phase }) => observedPhases.push(phase),
+  });
   await Promise.all([
     initiating.barrier("rewind-initiator"),
     passive.barrier("rewind-passive"),
@@ -566,6 +569,17 @@ test("rewind routes replacement completion by source capability and subscription
     legacy.barrier("rewind-legacy"),
   ]);
 
+  expect(observedPhases).toContain("accepted");
+  expect(observedPhases).toContain("hydrating_history");
+  expect(
+    initiating.messages.filter((message) => message.type === "agent.rewind.update").length,
+  ).toBeGreaterThanOrEqual(2);
+  expect(passive.messages.filter((message) => message.type === "agent.rewind.update")).toHaveLength(
+    0,
+  );
+  expect(legacy.messages.filter((message) => message.type === "agent.rewind.update")).toHaveLength(
+    0,
+  );
   expect(
     initiating.messages.filter((message) => message.type === "agent.rewind.response"),
   ).toHaveLength(1);

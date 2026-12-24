@@ -2171,6 +2171,14 @@ export const zhCN: TranslationResources = {
     errors: {
       failed: "回退 agent 失败",
     },
+    progress: {
+      accepted: "正在开始回退…",
+      stopping_run: "正在停止当前回合…",
+      creating_branch: "正在创建原生分支…",
+      confirming_branch: "正在确认原生分支…",
+      switching_branch: "正在切换到回退分支…",
+      hydrating_history: "正在加载回退后的历史…",
+    },
   },
   diffViewer: {
     empty: "没有可显示的变更",

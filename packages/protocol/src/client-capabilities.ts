@@ -63,6 +63,8 @@ export const CLIENT_CAPS = {
   // An agent sender's steer means wait-for-turn-end from clients without it, because older
   // CLIs and connected hosts send an explicit steer for every default agent send.
   agentActiveTurnBehaviors: "agent_active_turn_behaviors",
+  // COMPAT(agentRewindProgress): added in v0.18.1012, remove gate after 2027-06-24 once client floor >= v0.18.1012.
+  agentRewindProgress: "agent_rewind_progress",
 } as const;
 
 export type ClientCapability = (typeof CLIENT_CAPS)[keyof typeof CLIENT_CAPS];

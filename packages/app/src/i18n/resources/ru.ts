@@ -2209,6 +2209,14 @@ export const ru: TranslationResources = {
     errors: {
       failed: "Не удалось откатить состояние агента",
     },
+    progress: {
+      accepted: "Запуск отката…",
+      stopping_run: "Остановка активного шага…",
+      creating_branch: "Создание нативной ветки…",
+      confirming_branch: "Подтверждение нативной ветки…",
+      switching_branch: "Переключение на ветку отката…",
+      hydrating_history: "Загрузка истории после отката…",
+    },
   },
   diffViewer: {
     empty: "Нет изменений для отображения",

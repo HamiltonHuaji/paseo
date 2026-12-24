@@ -319,6 +319,7 @@ export class AntigravityClient implements AgentClient {
     const spec = await source.forkSpec(input.boundaryMessageId, input.targetConfig, launch);
     const targetId = await startBranch(source.rpc, {
       targetId: input.nativeTargetId,
+      reuseExisting: input.reuseNativeTarget,
       parent: { conversationId: source.id, stepIndex: index },
       cwd: input.targetConfig.cwd,
       spec,

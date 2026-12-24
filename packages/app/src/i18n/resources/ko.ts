@@ -2182,6 +2182,14 @@ export const ko: TranslationResources = {
     errors: {
       failed: "에이전트를 되감지 못했습니다",
     },
+    progress: {
+      accepted: "되감기를 시작하는 중…",
+      stopping_run: "실행 중인 턴을 중지하는 중…",
+      creating_branch: "네이티브 브랜치를 생성하는 중…",
+      confirming_branch: "네이티브 브랜치를 확인하는 중…",
+      switching_branch: "되감은 브랜치로 전환하는 중…",
+      hydrating_history: "되감은 기록을 불러오는 중…",
+    },
   },
   diffViewer: {
     empty: "표시할 변경 사항이 없습니다",

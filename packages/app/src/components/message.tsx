@@ -547,6 +547,7 @@ export const UserMessage = memo(function UserMessage({
               <RewindMenu
                 capabilities={capabilities}
                 isPending={rewindMutation.isPending}
+                pendingPhase={rewindMutation.pendingPhase}
                 rewoundText={message}
                 onRewind={handleRewind}
               />

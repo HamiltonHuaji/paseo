@@ -29,6 +29,65 @@ afterEach(async () => {
   for (const close of releases.splice(0).toReversed()) await close();
 });
 
+function writeConnectFrame(res: ServerResponse, update: unknown): void {
+  res.writeHead(200, { "Content-Type": "application/connect+json" });
+  const data = Buffer.from(JSON.stringify({ update }));
+  const prefix = Buffer.alloc(5);
+  prefix.writeUInt32BE(data.length, 1);
+  res.write(prefix);
+  res.write(data);
+}
+
+async function startMockRpcServer(
+  handler: (ctx: {
+    method: string;
+    body: Record<string, unknown>;
+    res: ServerResponse;
+  }) => Promise<void>,
+): Promise<AntigravityRpc> {
+  const abort = new AbortController();
+  const server = createServer((req, res) => {
+    void handleMockRpcRequest(req, res, handler);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No mock RPC port");
+  releases.push(() => closeMockRpcServer(abort, server));
+  return new AntigravityRpc({ port: address.port, token: "test", signal: abort.signal });
+}
+
+async function handleMockRpcRequest(
+  req: Parameters<Parameters<typeof createServer>[0]>[0],
+  res: ServerResponse,
+  handler: (ctx: {
+    method: string;
+    body: Record<string, unknown>;
+    res: ServerResponse;
+  }) => Promise<void>,
+): Promise<void> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  const streaming = req.headers["content-type"] === "application/connect+json";
+  const body = z.record(z.string(), z.unknown()).parse(
+    JSON.parse(
+      Buffer.concat(chunks)
+        .subarray(streaming ? 5 : 0)
+        .toString(),
+    ),
+  );
+  const method = req.url!.split("/").at(-1)!;
+  await handler({ method, body, res });
+}
+
+async function closeMockRpcServer(
+  abort: AbortController,
+  server: ReturnType<typeof createServer>,
+): Promise<void> {
+  abort.abort();
+  server.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+}
+
 function user(text: string, clientMessageId = randomUUID()): NativeStep {
   return {
     type: "CORTEX_STEP_TYPE_USER_INPUT",
@@ -1743,6 +1802,200 @@ describe("shared native Antigravity Hub", () => {
       message: expect.stringContaining(id),
     });
     expect(hub.conversations.size).toBe(2);
+  });
+
+  it("coalesces concurrent startBranch calls for the same reserved ID and waits while Hub stays healthy", async () => {
+    const sourceId = randomUUID();
+    const targetId = randomUUID();
+    const sourceTrajectoryId = randomUUID();
+    const targetTrajectoryId = randomUUID();
+    const sourceSteps = [user("first")];
+    let startCalls = 0;
+    let statusCalls = 0;
+    let releaseStart!: () => void;
+    const startGate = new Promise<void>((resolve) => {
+      releaseStart = resolve;
+    });
+    const rpc = await startMockRpcServer(async ({ method, body, res }) => {
+      if (method === "GetStatus") {
+        statusCalls += 1;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("{}");
+        return;
+      }
+      if (method === "StreamAgentStateUpdates") {
+        writeConnectFrame(res, {
+          conversationId: body.conversationId,
+          trajectoryId: body.conversationId === sourceId ? sourceTrajectoryId : targetTrajectoryId,
+          fullyIdle: true,
+          mainTrajectoryUpdate: {
+            stepsUpdate: { indices: [0], steps: [sourceSteps[0]!], totalLength: 1 },
+          },
+        });
+        return;
+      }
+      if (method === "StartCascade") {
+        startCalls += 1;
+        await startGate;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ cascadeId: body.cascadeId }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end("{}");
+    });
+    const stagesA: string[] = [];
+    const stagesB: string[] = [];
+    const input = {
+      cwd: "/workspace",
+      spec: {},
+      targetId,
+      parent: { conversationId: sourceId, stepIndex: 0 },
+      liveness: { probeIntervalMs: 25, probeTimeoutMs: 200, maxProbeFailures: 2 },
+    };
+    const first = startBranch(rpc, { ...input, onProgress: (stage) => stagesA.push(stage) });
+    const second = startBranch(rpc, { ...input, onProgress: (stage) => stagesB.push(stage) });
+
+    await vi.waitFor(() => expect(statusCalls).toBeGreaterThanOrEqual(3));
+    expect(startCalls).toBe(1);
+    releaseStart();
+
+    await expect(Promise.all([first, second])).resolves.toEqual([targetId, targetId]);
+    expect(stagesA).toContain("creating_branch");
+    expect(stagesB).toContain("creating_branch");
+  });
+
+  it("aborts StartCascade when Hub stops answering GetStatus liveness probes", async () => {
+    const targetId = randomUUID();
+    const rpc = await startMockRpcServer(async ({ method, res }) => {
+      if (method === "GetStatus" || method === "StartCascade") {
+        // Intentionally hang to simulate an unresponsive Hub.
+        return;
+      }
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: "unavailable" }));
+    });
+    await expect(
+      startBranch(rpc, {
+        cwd: "/workspace",
+        spec: {},
+        targetId,
+        liveness: {
+          probeIntervalMs: 20,
+          probeTimeoutMs: 40,
+          maxProbeFailures: 2,
+          confirmTimeoutMs: 80,
+          pollIntervalMs: 20,
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "native_branch_outcome_unknown",
+      message: expect.stringContaining("stopped responding"),
+    });
+  });
+
+  it("waits for an external 'already being created' branch while Hub is healthy and adopts reused completed branches without calling StartCascade", async () => {
+    const sourceId = randomUUID();
+    const targetId = randomUUID();
+    const sourceTrajectoryId = randomUUID();
+    const targetTrajectoryId = randomUUID();
+    const sourceStep = user("first");
+    let targetReady = false;
+    let targetReadAttempts = 0;
+    let startCalls = 0;
+    const rpc = await startMockRpcServer(async ({ method, body, res }) => {
+      if (method === "GetStatus") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("{}");
+        return;
+      }
+      if (method === "StartCascade") {
+        startCalls += 1;
+        res.writeHead(409, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            message: `conversation with ID ${targetId} is already being created`,
+          }),
+        );
+        return;
+      }
+      if (method === "StreamAgentStateUpdates") {
+        if (body.conversationId === sourceId) {
+          writeConnectFrame(res, {
+            conversationId: sourceId,
+            trajectoryId: sourceTrajectoryId,
+            fullyIdle: true,
+            mainTrajectoryUpdate: {
+              stepsUpdate: { indices: [0], steps: [sourceStep], totalLength: 1 },
+            },
+          });
+          return;
+        }
+        targetReadAttempts += 1;
+        if (!targetReady) {
+          // Simulate AGY blocking StreamAgentStateUpdates while creation is still in flight.
+          if (targetReadAttempts >= 2) targetReady = true;
+          return;
+        }
+        writeConnectFrame(res, {
+          conversationId: targetId,
+          trajectoryId: targetTrajectoryId,
+          fullyIdle: true,
+          mainTrajectoryUpdate: {
+            parentReferences: [
+              {
+                conversationId: sourceId,
+                trajectoryId: sourceTrajectoryId,
+                stepIndex: 0,
+                referenceType: "CORTEX_TRAJECTORY_REFERENCE_TYPE_FORK",
+              },
+            ],
+            stepsUpdate: {
+              indices: [1],
+              steps: [
+                {
+                  type: "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+                  status: "CORTEX_STEP_STATUS_DONE",
+                },
+              ],
+              totalLength: 2,
+            },
+          },
+        });
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end("{}");
+    });
+    const stages: string[] = [];
+    const recovered = await startBranch(rpc, {
+      cwd: "/workspace",
+      spec: {},
+      targetId,
+      parent: { conversationId: sourceId, stepIndex: 0 },
+      onProgress: (stage) => stages.push(stage),
+      liveness: {
+        probeIntervalMs: 30,
+        probeTimeoutMs: 60,
+        maxProbeFailures: 3,
+        pollIntervalMs: 20,
+      },
+    });
+    expect(recovered).toBe(targetId);
+    expect(startCalls).toBe(1);
+    expect(stages).toEqual(["creating_branch", "confirming_branch"]);
+
+    // Now that the branch is complete, a retry with reuseExisting adopts it without calling StartCascade.
+    const adopted = await startBranch(rpc, {
+      cwd: "/workspace",
+      spec: {},
+      targetId,
+      reuseExisting: true,
+      parent: { conversationId: sourceId, stepIndex: 0 },
+      liveness: { probeIntervalMs: 30, probeTimeoutMs: 200, maxProbeFailures: 3 },
+    });
+    expect(adopted).toBe(targetId);
+    expect(startCalls).toBe(1);
   });
 
   it("restarts the shared Hub after an unexpected exit and rejects per-session launch wrappers", async () => {

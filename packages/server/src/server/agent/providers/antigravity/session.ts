@@ -1171,6 +1171,8 @@ export class AntigravitySession implements AgentSession {
   async revertConversation(input: {
     messageId: string;
     nativeTargetId?: string;
+    reuseNativeTarget?: boolean;
+    onPhase?: (phase: "creating_branch" | "confirming_branch" | "switching_branch") => void;
   }): Promise<{ rollback: () => Promise<void> }> {
     this.requireInteractive();
     if (!(await this.canStopRuntime()))
@@ -1191,6 +1193,7 @@ export class AntigravitySession implements AgentSession {
     };
     const sessionId = await startBranch(this.rpc, {
       targetId,
+      reuseExisting: input.reuseNativeTarget,
       parent:
         boundary.turnStart === 0
           ? undefined
@@ -1206,7 +1209,9 @@ export class AntigravitySession implements AgentSession {
         this.previousServerNames,
         this.selection,
       ),
+      onProgress: input.onPhase,
     });
+    input.onPhase?.("switching_branch");
     await this.switchBranch({
       ...previous,
       sessionId,

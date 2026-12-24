@@ -8,14 +8,14 @@ export function reserveRewindTarget(
   handle: AgentPersistenceHandle | null | undefined,
   mode: RewindMode,
   messageId: string,
-): { nativeTargetId?: string } {
+): { nativeTargetId?: string; reuseNativeTarget?: boolean } {
   if (handle?.provider !== "antigravity" || mode !== "conversation") return {};
   const pending = z
     .object({ messageId: z.string(), nativeTargetId: z.string().uuid() })
     .safeParse(handle.metadata?.rewindPending);
   if (pending.success && pending.data.messageId === messageId)
-    return { nativeTargetId: pending.data.nativeTargetId };
-  return { nativeTargetId: randomUUID() };
+    return { nativeTargetId: pending.data.nativeTargetId, reuseNativeTarget: true };
+  return { nativeTargetId: randomUUID(), reuseNativeTarget: false };
 }
 
 export class RewindCapabilityError extends Error {
@@ -27,7 +27,13 @@ export class RewindCapabilityError extends Error {
 
 export async function invokeRewindCapability(
   session: AgentSession,
-  input: { messageId: string; mode: RewindMode; nativeTargetId?: string },
+  input: {
+    messageId: string;
+    mode: RewindMode;
+    nativeTargetId?: string;
+    reuseNativeTarget?: boolean;
+    onPhase?: (phase: "creating_branch" | "confirming_branch" | "switching_branch") => void;
+  },
 ): Promise<void | { rollback: () => Promise<void> }> {
   switch (input.mode) {
     case "conversation":
@@ -37,6 +43,10 @@ export async function invokeRewindCapability(
       return session.revertConversation({
         messageId: input.messageId,
         ...(input.nativeTargetId && { nativeTargetId: input.nativeTargetId }),
+        ...(input.reuseNativeTarget !== undefined && {
+          reuseNativeTarget: input.reuseNativeTarget,
+        }),
+        ...(input.onPhase && { onPhase: input.onPhase }),
       });
     case "files":
       if (!session.capabilities.supportsRewindFiles || !session.revertFiles) {
