@@ -226,6 +226,16 @@ export const ModelResponse = z.object({
   defaultOverrideModelConfig: z
     .object({ modelOrAlias: ModelReference.optional(), versionId: z.string().optional() })
     .optional(),
+  deprecatedModelReplacements: z
+    .record(
+      z.string(),
+      z.object({
+        newModelId: z.string().optional(),
+        oldModelEnum: z.union([z.string(), z.number()]).optional(),
+        newModelEnum: z.union([z.string(), z.number()]).optional(),
+      }),
+    )
+    .default({}),
 });
 export const ModelFlags = z.object({
   experimentConfig: z
@@ -253,7 +263,13 @@ export function modelRoles(flags: z.infer<typeof ModelFlags>): ModelRoles | unde
   const active = flags.experimentConfig?.experiments.filter((flag) => !flag.disabled);
   if (!active?.some((flag) => flag.keyString === "enable-orchestrator-model-selection")) return;
   const roles = active.find((flag) => flag.keyString === "orchestrator-model-roles")?.string;
-  return roles ? ModelRoles.parse(JSON.parse(roles)) : undefined;
+  if (!roles) return undefined;
+  try {
+    const parsed = ModelRoles.safeParse(JSON.parse(roles));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export type NativeModel = z.infer<typeof ModelConfig>;

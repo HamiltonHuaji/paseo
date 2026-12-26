@@ -1327,6 +1327,103 @@ describe("shared native Antigravity Hub", () => {
     expect(catalog.models[0].thinkingOptions).toBeUndefined();
   });
 
+  it("resolves deprecatedModelReplacements including orchestrator presets and thinking variants", () => {
+    const catalog = new AntigravityModels(
+      ModelResponse.parse({
+        ...modelCatalog(),
+        clientModelConfigs: [
+          ...modelCatalog().clientModelConfigs,
+          {
+            modelId: "gemini-pro-orchestrator-neon",
+            label: "Orchestrator (Neon)",
+            modelOrAlias: { model: "PRESET" },
+          },
+        ],
+        deprecatedModelReplacements: {
+          "gemini-pro-orchestrator-g1-pro": { newModelId: "gemini-pro-orchestrator-neon" },
+          "legacy-neon-deep": { newModelId: "gemini-4-neon-xhigh" },
+          "missing-model": { newModelId: "does-not-exist" },
+          "cycle-a": { newModelId: "cycle-b" },
+          "cycle-b": { newModelId: "cycle-a" },
+        },
+      }),
+      {
+        orchestrators: ["gemini-4-neon"],
+        executors: ["claude-opus-5-5"],
+      },
+    );
+
+    expect(catalog.models.map((entry) => entry.id)).toEqual([
+      "gemini-4-neon",
+      "claude-opus-5-5",
+      "special-high",
+    ]);
+    expect(catalog.draftControls({ model: "gemini-pro-orchestrator-g1-pro" }).options).toEqual({
+      orchestrator: true,
+    });
+    expect(catalog.select({ model: "gemini-pro-orchestrator-g1-pro" })).toMatchObject({
+      model: "gemini-4-neon",
+      thinkingOptionId: "high",
+      executor: { modelId: "claude-opus-5-5-medium" },
+    });
+    expect(catalog.select({ model: "legacy-neon-deep" })).toMatchObject({
+      model: "gemini-4-neon",
+      thinkingOptionId: "xhigh",
+      native: { modelId: "gemini-4-neon-xhigh" },
+    });
+    expect(() => catalog.select({ model: "missing-model" })).toThrow("missing-model");
+    expect(() => catalog.select({ model: "cycle-a" })).toThrow("cycle-a");
+  });
+
+  it("loads the model catalog even when GetMendelFlags fails or returns invalid orchestrator roles", async () => {
+    const rpc = await startMockRpcServer(async ({ method, res }) => {
+      if (method === "GetCascadeModelConfigData") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(modelCatalog()));
+        return;
+      }
+      if (method === "GetMendelFlags") {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ code: "internal", message: "flags unavailable" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end("{}");
+    });
+    const client = new AntigravityClient({
+      logger: pino({ enabled: false }),
+      openHub: async () => ({ rpc, close: async () => undefined }),
+    });
+    releases.push(() => client.shutdown());
+
+    const catalog = await client.fetchCatalog({ scope: "global" });
+    expect(catalog.models.map((entry) => entry.id)).toEqual([
+      "gemini-4-neon",
+      "claude-opus-5-5",
+      "special-high",
+    ]);
+  });
+
+  it("inspects the installed agy CLI version through createCliInstallation", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-agy-install-"));
+    releases.push(() => rm(dir, { recursive: true, force: true }));
+    const fakeCli = path.join(dir, "agy.cjs");
+    await writeFile(
+      fakeCli,
+      `if (process.argv.includes("--version")) { console.log("1.6.4"); process.exit(0); }\n`,
+    );
+    const client = new AntigravityClient({
+      logger: pino({ enabled: false }),
+      runtimeSettings: { command: { mode: "replace", argv: [process.execPath, fakeCli] } },
+    });
+    releases.push(() => client.shutdown());
+
+    const inspected = await client.installation.inspect({
+      signal: AbortSignal.timeout(5_000),
+    });
+    expect(inspected).toEqual({ status: "installed", version: "1.6.4" });
+  });
+
   it("groups native effort variants and keeps the Hub default and enabled choices per model", async () => {
     const hub = await fixture([], modelCatalog());
     const client = new AntigravityClient({

@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { Logger } from "pino";
 import type {
   AgentClient,
+  AgentClientInstallation,
   StoredTitleRequest,
   AgentConversationForkInput,
   AgentLaunchContext,
@@ -31,9 +32,11 @@ import {
 } from "../../provider-launch-config.js";
 import {
   ensureHubAuthenticatedFromCli,
+  isAuthRpcError,
   isNotLoggedInMessage,
   resolveAntigravityHomeDir,
 } from "./auth.js";
+import { createCliInstallation } from "../cli-installation.js";
 import { CAPABILITIES, MODES, sessionSpec } from "./configuration.js";
 import {
   AntigravityHistoryReader,
@@ -100,10 +103,15 @@ export function nativeHandle(handle: AgentPersistenceHandle): AgentPersistenceHa
   };
 }
 
+const ANTIGRAVITY_INSTALL_URL = "https://antigravity.google/docs/cli/";
+const ANTIGRAVITY_UPDATED =
+  "Antigravity is updated. Close active Antigravity sessions or restart the Paseo daemon so the shared Hub picks up the new binary.";
+
 export class AntigravityClient implements AgentClient {
   readonly provider = "antigravity";
   readonly capabilities = CAPABILITIES;
   readonly catalogRefresh = "on_demand";
+  readonly installation: AgentClientInstallation;
   private readonly sessions = new Set<AntigravitySession>();
   private sharedHub: SharedHubEntry | null = null;
   private startingHub: Promise<SharedHubEntry> | null = null;
@@ -111,7 +119,15 @@ export class AntigravityClient implements AgentClient {
   private readonly shutdownSignal = new AbortController();
   private readonly catalogs = new WeakMap<AntigravityHub["rpc"], AntigravityModels>();
   private draftCatalog?: AntigravityModels;
-  constructor(private readonly options: ClientOptions) {}
+  constructor(private readonly options: ClientOptions) {
+    this.installation = createCliInstallation({
+      name: "Antigravity",
+      defaultBinary: "agy",
+      runtimeSettings: options.runtimeSettings,
+      installUrl: ANTIGRAVITY_INSTALL_URL,
+      update: { args: ["update"], successMessage: ANTIGRAVITY_UPDATED },
+    });
+  }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
     // Without this provider-level result, command discovery creates a throwaway
@@ -433,10 +449,10 @@ export class AntigravityClient implements AgentClient {
   async getDiagnostic(): Promise<{ diagnostic: string }> {
     return {
       diagnostic: [
-        "Transport: native AGY Hub RPC (validated CLI: 1.5.20)",
+        "Transport: native AGY Hub RPC (validated CLI: 1.5.20–1.6.4)",
         "Native store: ~/.gemini/antigravity-cli",
-        "Paseo automatically reuses ~/.gemini/antigravity-cli/antigravity-oauth-token when Hub auth is missing or stale.",
-        "Sign in with `agy` in a terminal, or run: AGY_ENABLE_HUB=1 agy --hub --hub-port=51524 --app_data_dir=antigravity-cli",
+        "Paseo automatically reuses ~/.gemini/antigravity-cli/antigravity-oauth-token-unified or antigravity-oauth-token when Hub auth is missing or stale.",
+        "Sign in with `agy login` (or `agy login --no-browser` on headless hosts), or run: AGY_ENABLE_HUB=1 agy --hub --hub-port=51524 --app_data_dir=antigravity-cli",
         "Model catalogue errors are reported separately; account eligibility is checked by Antigravity.",
       ].join("\n"),
     };
@@ -496,13 +512,18 @@ export class AntigravityClient implements AgentClient {
       resolveAntigravityHomeDir(this.options.runtimeSettings),
       signal,
     );
-    const flags = await hub.rpc.call({
-      method: "GetMendelFlags",
-      body: {},
-      schema: ModelFlags,
-      signal,
-    });
-    const catalog = new AntigravityModels(native, modelRoles(flags));
+    const flags = await hub.rpc
+      .call({
+        method: "GetMendelFlags",
+        body: {},
+        schema: ModelFlags,
+        signal,
+      })
+      .catch((error: unknown) => {
+        if (signal?.aborted || this.shutdownSignal.signal.aborted) throw error;
+        return undefined;
+      });
+    const catalog = new AntigravityModels(native, flags ? modelRoles(flags) : undefined);
     this.catalogs.set(hub.rpc, catalog);
     this.draftCatalog = catalog;
     return catalog;
@@ -663,12 +684,26 @@ async function raceAbort<T>(
 }
 
 async function readModels(hub: Pick<AntigravityHub, "rpc">, homeDir: string, signal?: AbortSignal) {
-  let result = await hub.rpc.call({
-    method: "GetCascadeModelConfigData",
-    body: {},
-    schema: ModelResponse,
-    signal,
-  });
+  let result: z.infer<typeof ModelResponse>;
+  try {
+    result = await hub.rpc.call({
+      method: "GetCascadeModelConfigData",
+      body: {},
+      schema: ModelResponse,
+      signal,
+    });
+  } catch (error) {
+    if (isAuthRpcError(error) && (await ensureHubAuthenticatedFromCli(hub.rpc, homeDir, signal))) {
+      result = await hub.rpc.call({
+        method: "GetCascadeModelConfigData",
+        body: {},
+        schema: ModelResponse,
+        signal,
+      });
+    } else {
+      throw error;
+    }
+  }
   if (
     isNotLoggedInMessage(result.errorMessage) &&
     (await ensureHubAuthenticatedFromCli(hub.rpc, homeDir, signal))

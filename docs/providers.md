@@ -25,7 +25,7 @@ provider icon map. You do not need a core manifest entry or provider factory.
 
 The fork implements Antigravity directly in core, like Codex. Keep its provider ID
 `antigravity`; do not also register the old bundled ACP plugin. The native provider targets
-AGY 1.5.20 (embedded server 2.36.0). Its setup is in the
+AGY 1.5.20–1.6.4. Its setup is in the
 [Antigravity guide](../public-docs/supported-providers/antigravity.md).
 
 The daemon shares one Hub process group across sessions, forks, history and catalogue reads.
@@ -37,10 +37,14 @@ Cold startup can accept HTTP before its health response is ready. Give that resp
 30-second startup budget; a one-second health probe can repeatedly kill a healthy initializing
 Hub when an idle session resumes. Command discovery must not create throwaway native conversations.
 
-`--hub` alone does not select Hub mode in this version: the launch also requires
-`AGY_ENABLE_HUB=1`. Use `--app_data_dir=antigravity-cli` to share the CLI's conversation store.
-Hub authentication is separate from terminal CLI authentication even in that namespace.
-Do not copy credential files or rewrite the user's global MCP configuration.
+Keep passing `AGY_ENABLE_HUB=1` alongside `--hub` for AGY 1.5.x compatibility, and pass
+`--app_data_dir=antigravity-cli` to share the CLI's conversation store. When no OS keyring is
+available, AGY 1.6+ CLI stores OAuth credentials in
+`~/.gemini/antigravity-cli/antigravity-oauth-token-unified` (1.5.x used
+`antigravity-oauth-token`), whereas `agy --hub` reads `~/.gemini/jetski-standalone-oauth-token`
+(with `-unified` as a forward fallback). Only when `GetAuthStatus` reports the Hub
+unauthenticated does Paseo bridge the newest usable CLI token to the Hub token file, without
+clobbering an existing Hub login or rewriting the user's global MCP configuration.
 
 History reads and state observations use `disableRehydration`; browsing a transcript must
 not acquire execution ownership. Sending input is the execution boundary. This differs from
@@ -61,7 +65,7 @@ Match that reference, the inclusive boundary, the final provenance step and idle
 state before adopting an unacknowledged copy. An inconclusive read reports the ID for recovery.
 Agent creation receipts retain their reserved ID across reconnects and daemon restarts.
 
-AGY 1.5.20 accepts per-input configuration through `customAgentSpec.builtinAgent`.
+AGY 1.5.20+ accepts per-input configuration through `customAgentSpec.builtinAgent`.
 The older outer custom-agent shape is rejected by `SendUserCascadeMessage`. Bind current
 Paseo instructions and MCP credentials on each input, including after import, resume and fork;
 retaining a source branch's tool identity would attribute calls to the wrong agent.

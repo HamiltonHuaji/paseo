@@ -14,11 +14,14 @@ RPC service and uses Antigravity's native conversations, tools and branches.
 ## Getting started
 
 Install the [official Antigravity CLI](https://antigravity.google/docs/cli/) on your daemon host.
-This integration targets version **1.5.20**. It does not provide an ACP fallback or support older
-RPC versions.
+This integration targets versions **1.5.20–1.6.4**. It does not provide an ACP fallback or support
+older RPC versions.
 
-The Hub needs its own sign-in. Signing into the terminal `agy` interface does not sign into the
-Hub on the tested Linux installation. Start a Hub in your terminal:
+Sign in with `agy login` (or `agy login --no-browser` on a remote/headless host). When the Hub has
+no active sign-in, Paseo automatically reuses the CLI's saved OAuth token
+(`~/.gemini/antigravity-cli/antigravity-oauth-token-unified` on AGY 1.6+, or
+`antigravity-oauth-token` on 1.5.x). If you prefer to sign into the Hub directly, start a setup Hub
+in your terminal:
 
 ```bash
 AGY_ENABLE_HUB=1 agy --hub --hub-port=51524 --app_data_dir=antigravity-cli

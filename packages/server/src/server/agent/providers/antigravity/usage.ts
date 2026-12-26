@@ -10,7 +10,8 @@ import {
 import { z } from "zod";
 import type { UsageSource } from "../../../plugins/usage-sources/index.js";
 import type { AgentClient } from "../../agent-sdk-types.js";
-import { AntigravityRpcError, type AntigravityRpc } from "./native-rpc.js";
+import { isAuthRpcError, isNotLoggedInMessage } from "./auth.js";
+import type { AntigravityRpc } from "./native-rpc.js";
 
 const HUB_SIGN_IN_HINT =
   "AGY_ENABLE_HUB=1 agy --hub --hub-port=51524 --app_data_dir=antigravity-cli";
@@ -71,6 +72,14 @@ const UserStatusResponseSchema = z
     userStatus: z
       .object({
         email: z.string().optional(),
+        userTier: z
+          .object({
+            id: z.string().optional(),
+            name: z.string().optional(),
+            description: z.string().optional(),
+          })
+          .passthrough()
+          .optional(),
         planStatus: z
           .object({
             planInfo: z
@@ -85,6 +94,7 @@ const UserStatusResponseSchema = z
           .optional(),
         cascadeModelConfigData: z
           .object({
+            errorMessage: z.string().optional(),
             clientModelConfigs: z.array(ModelQuotaConfigSchema).default([]),
           })
           .passthrough()
@@ -105,13 +115,6 @@ const AuthStatusResponseSchema = z
       .optional(),
   })
   .passthrough();
-
-function isAuthError(error: unknown): boolean {
-  if (!(error instanceof AntigravityRpcError)) return false;
-  if (error.status === 401 || error.status === 403) return true;
-  const code = error.code.toLowerCase();
-  return code.includes("unauthenticated") || code.includes("permission_denied");
-}
 
 function clampPct(value: number): number {
   return Math.min(100, Math.max(0, value));
@@ -277,22 +280,26 @@ async function handleMissingQuota(
   rpc: Pick<AntigravityRpc, "call">,
   statusResult: PromiseSettledResult<z.infer<typeof UserStatusResponseSchema>>,
   summaryResult: PromiseSettledResult<z.infer<typeof UserQuotaSummaryResponseSchema>>,
-  hasUserStatus: boolean,
+  userStatus: z.infer<typeof UserStatusResponseSchema>["userStatus"],
   signal?: AbortSignal,
 ): Promise<UsageReport> {
-  if (!hasUserStatus) {
-    const authResult = await rpc
-      .call({
-        method: "GetAuthStatus",
-        body: {},
-        schema: AuthStatusResponseSchema,
-        signal,
-        timeoutMs: 5_000,
-      })
-      .catch(() => null);
-    if (authResult?.authResult?.hasValidAuth === false) {
-      return unavailable({ kind: "rejected", status: 401, refreshedBy: HUB_SIGN_IN_HINT });
-    }
+  if (isNotLoggedInMessage(userStatus?.cascadeModelConfigData?.errorMessage)) {
+    return unavailable({ kind: "rejected", status: 401, refreshedBy: HUB_SIGN_IN_HINT });
+  }
+  const authResult = await rpc
+    .call({
+      method: "GetAuthStatus",
+      body: {},
+      schema: AuthStatusResponseSchema,
+      signal,
+      timeoutMs: 5_000,
+    })
+    .catch(() => null);
+  // Proto3 JSON omits false booleans, so an unauthenticated Hub returns `{"authResult":{}}`.
+  if (authResult?.authResult !== undefined && authResult.authResult.hasValidAuth !== true) {
+    return unavailable({ kind: "rejected", status: 401, refreshedBy: HUB_SIGN_IN_HINT });
+  }
+  if (!userStatus) {
     if (summaryResult.status === "rejected") throw summaryResult.reason;
     if (statusResult.status === "rejected") throw statusResult.reason;
   }
@@ -300,6 +307,16 @@ async function handleMissingQuota(
     kind: "no_quota",
     detail: "Antigravity returned no quota windows for this account.",
   });
+}
+
+function formatUserPlanLabel(
+  userStatus: z.infer<typeof UserStatusResponseSchema>["userStatus"],
+): string | undefined {
+  return userStatus?.userTier?.name?.trim() || formatPlanLabel(userStatus?.planStatus?.planInfo);
+}
+
+function isAnyAuthRejection(...results: ReadonlyArray<PromiseSettledResult<unknown>>): boolean {
+  return results.some((result) => result.status === "rejected" && isAuthRpcError(result.reason));
 }
 
 export async function readAntigravityUsage(
@@ -323,10 +340,7 @@ export async function readAntigravityUsage(
     }),
   ]);
 
-  if (
-    (statusResult.status === "rejected" && isAuthError(statusResult.reason)) ||
-    (summaryResult.status === "rejected" && isAuthError(summaryResult.reason))
-  ) {
+  if (isAnyAuthRejection(statusResult, summaryResult)) {
     return unavailable({ kind: "rejected", status: 401, refreshedBy: HUB_SIGN_IN_HINT });
   }
 
@@ -342,7 +356,7 @@ export async function readAntigravityUsage(
       : windowsFromModelConfigs(userStatus?.cascadeModelConfigData?.clientModelConfigs ?? []);
 
   if (windows.length === 0) {
-    return handleMissingQuota(rpc, statusResult, summaryResult, Boolean(userStatus), signal);
+    return handleMissingQuota(rpc, statusResult, summaryResult, userStatus, signal);
   }
 
   const email = userStatus?.email?.trim();
@@ -350,7 +364,7 @@ export async function readAntigravityUsage(
 
   return {
     status: "available",
-    planLabel: formatPlanLabel(userStatus?.planStatus?.planInfo),
+    planLabel: formatUserPlanLabel(userStatus),
     windows,
     balances: [],
     details,

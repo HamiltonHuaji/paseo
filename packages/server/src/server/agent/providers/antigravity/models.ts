@@ -58,6 +58,7 @@ export class AntigravityModels {
   readonly models: AgentModelDefinition[];
   private readonly native = new Map<string, NativeModel>();
   private readonly byId = new Map<string, AgentModelDefinition>();
+  private readonly replacements = new Map<string, string>();
   private readonly executors: AgentModelDefinition[];
   private readonly defaultId?: string;
 
@@ -88,7 +89,45 @@ export class AntigravityModels {
         }
       }
     }
+    this.registerDeprecatedReplacements(catalog);
     this.models = [...new Set(enabled.map((model) => this.byId.get(model.modelId)!))];
+  }
+
+  private registerDeprecatedReplacements(catalog: NativeCatalog) {
+    const raw = catalog.deprecatedModelReplacements ?? {};
+    for (const [deprecatedId, replacement] of Object.entries(raw)) {
+      const nextId = replacement.newModelId?.trim();
+      if (!nextId || deprecatedId === nextId || this.byId.has(deprecatedId)) continue;
+      this.replacements.set(deprecatedId, nextId);
+    }
+    for (const deprecatedId of this.replacements.keys()) {
+      const resolvedId = this.resolveModelId(deprecatedId);
+      const target = resolvedId ? this.byId.get(resolvedId) : undefined;
+      if (!target) {
+        this.replacements.delete(deprecatedId);
+        continue;
+      }
+      if (resolvedId && resolvedId !== deprecatedId) {
+        this.replacements.set(deprecatedId, resolvedId);
+      }
+      this.byId.set(deprecatedId, target);
+      if (!target.aliases?.includes(deprecatedId)) {
+        target.aliases = [...(target.aliases ?? []), deprecatedId];
+      }
+    }
+  }
+
+  private resolveModelId(id?: string): string | undefined {
+    if (!id) return undefined;
+    let current = id;
+    const seen = new Set<string>();
+    while (!seen.has(current)) {
+      const next = this.replacements.get(current);
+      if (!next) break;
+      seen.add(current);
+      current = next;
+    }
+    return current;
   }
 
   private registerGroups(catalog: NativeCatalog, enabled: NativeModel[], override?: string) {
@@ -124,7 +163,8 @@ export class AntigravityModels {
   }
 
   private model(id = this.defaultId) {
-    const model = id && this.byId.get(id);
+    const resolved = this.resolveModelId(id);
+    const model = resolved && this.byId.get(resolved);
     if (model) return model;
     throw new AntigravitySelectionError(
       id
@@ -157,14 +197,15 @@ export class AntigravityModels {
   }
 
   draftControls(config: ModelConfig): AgentDraftControls {
-    const model = this.model(config.model);
+    const resolvedModelId = this.resolveModelId(config.model);
+    const model = this.model(resolvedModelId);
     const options = { ...config.providerOptions };
     const controls: AgentOptionControl[] = [];
     if (model.metadata?.orchestratorControl) {
       controls.push(ORCHESTRATOR);
       options.orchestrator ??=
-        config.model && config.model !== model.id
-          ? model.metadata.orchestratorModelId === config.model
+        resolvedModelId && resolvedModelId !== model.id
+          ? model.metadata.orchestratorModelId === resolvedModelId
           : model.metadata.orchestratorDefault === true;
     } else delete options.orchestrator;
     if (!options.orchestrator) {
@@ -197,9 +238,10 @@ export class AntigravityModels {
   // On a model change, retain only choices supported by the new model.
   // Opening or sending an explicit config instead validates every active choice.
   select(config: ModelConfig, previous?: ModelSelection | null): ModelSelection {
-    const model = this.model(config.model);
+    const resolvedModelId = this.resolveModelId(config.model);
+    const model = this.model(resolvedModelId);
     const alias = model.thinkingOptions?.find(
-      (level) => level.metadata?.nativeModelId === config.model,
+      (level) => level.metadata?.nativeModelId === resolvedModelId,
     );
     const retained = model.thinkingOptions?.find(
       (level) => level.id === previous?.thinkingOptionId,

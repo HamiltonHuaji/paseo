@@ -222,6 +222,103 @@ describe("antigravity usage", () => {
     });
   });
 
+  it("returns unavailable rejected when agy 1.6+ GetUserStatus embeds a not-logged-in error or GetAuthStatus omits hasValidAuth", async () => {
+    const rpcWithEmbeddedError = {
+      call: vi.fn(
+        async ({
+          method,
+          schema,
+        }: {
+          method: string;
+          schema: { parse: (v: unknown) => unknown };
+        }) => {
+          if (method === "GetUserStatus") {
+            return schema.parse({
+              userStatus: {
+                cascadeModelConfigData: {
+                  errorMessage: "error getting token source: You are not logged into Antigravity.",
+                },
+              },
+            });
+          }
+          if (method === "RetrieveUserQuotaSummary") {
+            return schema.parse({});
+          }
+          throw new Error(`Unexpected method: ${method}`);
+        },
+      ),
+    };
+
+    expect(await readAntigravityUsage(rpcWithEmbeddedError as never)).toMatchObject({
+      status: "unavailable",
+      problem: { kind: "rejected", status: 401 },
+    });
+
+    const rpcWithEmptyAuthResult = {
+      call: vi.fn(
+        async ({
+          method,
+          schema,
+        }: {
+          method: string;
+          schema: { parse: (v: unknown) => unknown };
+        }) => {
+          if (method === "GetUserStatus") return schema.parse({ userStatus: {} });
+          if (method === "RetrieveUserQuotaSummary") return schema.parse({});
+          if (method === "GetAuthStatus") return schema.parse({ authResult: {} });
+          throw new Error(`Unexpected method: ${method}`);
+        },
+      ),
+    };
+
+    expect(await readAntigravityUsage(rpcWithEmptyAuthResult as never)).toMatchObject({
+      status: "unavailable",
+      problem: { kind: "rejected", status: 401 },
+    });
+  });
+
+  it("prefers userTier.name over legacy planStatus.planInfo when present", async () => {
+    const rpc = {
+      call: vi.fn(
+        async ({
+          method,
+          schema,
+        }: {
+          method: string;
+          schema: { parse: (v: unknown) => unknown };
+        }) => {
+          if (method === "GetUserStatus") {
+            return schema.parse({
+              userStatus: {
+                email: "ultra@example.com",
+                userTier: { id: "g1-ultra-tier", name: "Google AI Ultra" },
+                planStatus: { planInfo: { planName: "Pro", teamsTier: "TEAMS_TIER_PRO" } },
+              },
+            });
+          }
+          if (method === "RetrieveUserQuotaSummary") {
+            return schema.parse({
+              response: {
+                groups: [
+                  {
+                    displayName: "Gemini Models",
+                    buckets: [{ bucketId: "gemini-5h", window: "5h", remainingFraction: 0.9 }],
+                  },
+                ],
+              },
+            });
+          }
+          throw new Error(`Unexpected method: ${method}`);
+        },
+      ),
+    };
+
+    const report = await readAntigravityUsage(rpc as never);
+    expect(report.status).toBe("available");
+    if (report.status !== "available") return;
+    expect(report.planLabel).toBe("Google AI Ultra");
+  });
+
   it("discovers only when Antigravity is available and matches session provider scope", async () => {
     const client = {
       isAvailable: vi.fn(async () => true),
