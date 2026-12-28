@@ -8,6 +8,7 @@ import {
   selectHasWorkspaces,
   selectHydratedWorkspaceServerIds,
   selectWorkspaceDirectoryServerIds,
+  selectWorkspaceSortSupported,
   selectProjectOrder,
   selectRecommendedProjectPaths,
   selectWorkspace,
@@ -632,4 +633,71 @@ it("applies manual order only when requested without mutating the automatic base
     "h:b",
     "h:a",
   ]);
+});
+
+describe("selectWorkspaceSortSupported", () => {
+  it("keeps sort enabled for cold-started or offline hosts whose cached workspaces carry createdAt", () => {
+    const cached = {
+      ...createWorkspace({ id: "w1", projectId: "p" }),
+      createdAt: new Date("2026-04-01T00:00:00.000Z"),
+    };
+    expect(
+      selectWorkspaceSortSupported(
+        {
+          sessions: {
+            online: {
+              serverInfo: {
+                serverId: "online",
+                hostname: null,
+                version: "0.18.1",
+                features: { workspaceSortTimes: true },
+              },
+              workspaces: new Map(),
+            },
+            cachedOffline: {
+              serverInfo: null,
+              workspaces: new Map([[cached.id, cached]]),
+            },
+          },
+        },
+        ["online", "cachedOffline"],
+      ),
+    ).toBe(true);
+  });
+
+  it("disables automatic sort when a host explicitly lacks workspaceSortTimes or cached workspaces omit createdAt", () => {
+    const legacyCached = createWorkspace({ id: "legacy", projectId: "p", createdAt: null });
+    expect(
+      selectWorkspaceSortSupported(
+        {
+          sessions: {
+            legacyOnline: {
+              serverInfo: {
+                serverId: "legacyOnline",
+                hostname: null,
+                version: "0.12.0",
+                features: {},
+              },
+              workspaces: new Map(),
+            },
+          },
+        },
+        ["legacyOnline"],
+      ),
+    ).toBe(false);
+
+    expect(
+      selectWorkspaceSortSupported(
+        {
+          sessions: {
+            legacyOffline: {
+              serverInfo: null,
+              workspaces: new Map([[legacyCached.id, legacyCached]]),
+            },
+          },
+        },
+        ["legacyOffline"],
+      ),
+    ).toBe(false);
+  });
 });

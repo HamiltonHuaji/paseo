@@ -6,7 +6,7 @@ import {
   type WorkspaceStructureProject,
 } from "@/projects/workspace-structure";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
-import type { ProjectDescriptor, WorkspaceDescriptor } from "../session-store";
+import type { DaemonServerInfo, ProjectDescriptor, WorkspaceDescriptor } from "../session-store";
 
 export type { WorkspaceStructure, WorkspaceStructureProject } from "@/projects/workspace-structure";
 
@@ -14,6 +14,7 @@ export interface SessionsSnapshot {
   sessions: Record<
     string,
     {
+      serverInfo?: DaemonServerInfo | null;
       hasHydratedWorkspaces?: boolean;
       hasWorkspaceDirectorySnapshot?: boolean;
       workspaces: Map<string, WorkspaceDescriptor>;
@@ -147,6 +148,35 @@ export function selectWorkspaceDirectoryServerIds(
       session?.hasHydratedWorkspaces === true || session?.hasWorkspaceDirectorySnapshot === true
     );
   });
+}
+
+// COMPAT(workspaceSortTimes): added in v0.13.0, remove after 2027-04-22.
+// Cold-started or offline hosts serve cached workspaces before `serverInfo` arrives.
+// Keep automatic sort enabled unless a host's handshake reports no support or its
+// cached workspaces lack `createdAt`.
+export function selectWorkspaceSortSupported(
+  state: SessionsSnapshot,
+  serverIds: readonly string[],
+): boolean {
+  for (const serverId of serverIds) {
+    const session = state.sessions[serverId];
+    if (session?.serverInfo) {
+      if (session.serverInfo.features?.workspaceSortTimes !== true) {
+        return false;
+      }
+      continue;
+    }
+    const workspaces = session?.workspaces;
+    if (!workspaces) {
+      continue;
+    }
+    for (const workspace of workspaces.values()) {
+      if (workspace.createdAt === null) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 export function selectWorkspaceStructureProjects(

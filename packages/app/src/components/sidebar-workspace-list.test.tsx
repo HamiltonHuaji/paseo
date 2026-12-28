@@ -42,6 +42,7 @@ import type { HostProfile } from "@/types/host-connection";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { seedRuntimeWorkspaces } from "@/test/seed-session";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { defaultHostAppearance } from "@/hosts/appearance";
@@ -81,11 +82,12 @@ function workspace(input: {
   projectId: string;
   projectDisplayName: string;
   name: string;
+  createdAt?: Date | null;
   status?: WorkspaceDescriptor["status"];
   scripts?: WorkspaceDescriptor["scripts"];
 }): WorkspaceDescriptor {
   return {
-    createdAt: null,
+    createdAt: input.createdAt ?? null,
     lastUserMessageAt: null,
     id: input.id,
     projectId: input.projectId,
@@ -145,11 +147,11 @@ function createWorkspaces(): WorkspaceDescriptor[] {
   ];
 }
 
-function makeHost(): HostProfile {
+function makeHost(serverId = SERVER_ID): HostProfile {
   const now = "2026-04-19T00:00:00.000Z";
   return {
-    serverId: SERVER_ID,
-    label: "Render Count Host",
+    serverId,
+    label: `Host ${serverId}`,
     appearance: defaultHostAppearance(),
     lifecycle: {},
     connections: [],
@@ -667,5 +669,175 @@ describe("sidebar group visibility", () => {
     expect(result.current.visibleItems).toEqual(items);
     rerender({ expanded: false });
     expect(result.current.visibleItems).toHaveLength(20);
+  });
+});
+
+describe("sidebar workspace list ordering stability", () => {
+  const HOST_A = "order-stability-host-a";
+  const HOST_B = "order-stability-host-b";
+
+  afterEach(() => {
+    act(() => {
+      setHostProfiles([]);
+      useSessionStore.getState().clearSession(HOST_A);
+      useSessionStore.getState().clearSession(HOST_B);
+      useSidebarOrderStore.setState({
+        projectOrder: [],
+        pinnedWorkspaceOrder: [],
+        workspaceOrderByProject: {},
+      });
+      useSidebarViewStore.setState({
+        groupMode: "project",
+        workspaceSort: "created",
+        hostFilters: [],
+      });
+    });
+  });
+
+  it("keeps deterministic project order regardless of which host hydrates first", async () => {
+    act(() => {
+      setHostProfiles([makeHost(HOST_A), makeHost(HOST_B)]);
+      useSessionStore.getState().initializeSession(HOST_A, null as unknown as DaemonClient);
+      useSessionStore.getState().initializeSession(HOST_B, null as unknown as DaemonClient);
+      useSidebarOrderStore.setState({
+        projectOrder: [],
+        pinnedWorkspaceOrder: [],
+        workspaceOrderByProject: {},
+      });
+    });
+
+    const { result } = renderHook(() =>
+      useSidebarWorkspacesList({ hostFilters: [HOST_A, HOST_B] }),
+    );
+
+    // Host B hydrates first while Host A still has an empty cached snapshot.
+    await act(async () => {
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(HOST_A, true);
+      seedRuntimeWorkspaces(
+        HOST_B,
+        new Map([
+          [
+            "ws-b",
+            workspace({
+              id: "ws-b",
+              projectId: "proj-bravo",
+              projectDisplayName: "Bravo",
+              name: "main",
+              createdAt: new Date("2026-04-02T00:00:00.000Z"),
+            }),
+          ],
+          [
+            "ws-z",
+            workspace({
+              id: "ws-z",
+              projectId: "proj-zulu",
+              projectDisplayName: "Zulu",
+              name: "main",
+              createdAt: new Date("2026-04-01T00:00:00.000Z"),
+            }),
+          ],
+        ]),
+      );
+      useSessionStore.getState().setHasHydratedWorkspaces(HOST_B, true);
+    });
+
+    expect(useSidebarOrderStore.getState().projectOrder).toEqual([]);
+
+    // Host A finishes hydrating later.
+    await act(async () => {
+      seedRuntimeWorkspaces(
+        HOST_A,
+        new Map([
+          [
+            "ws-a",
+            workspace({
+              id: "ws-a",
+              projectId: "proj-alpha",
+              projectDisplayName: "Alpha",
+              name: "main",
+              createdAt: new Date("2026-04-03T00:00:00.000Z"),
+            }),
+          ],
+          [
+            "ws-m",
+            workspace({
+              id: "ws-m",
+              projectId: "proj-mike",
+              projectDisplayName: "Mike",
+              name: "main",
+              createdAt: new Date("2026-04-04T00:00:00.000Z"),
+            }),
+          ],
+        ]),
+      );
+      useSessionStore.getState().setHasHydratedWorkspaces(HOST_A, true);
+    });
+
+    expect(result.current.projects.map((project) => project.projectName)).toEqual([
+      "Alpha",
+      "Bravo",
+      "Mike",
+      "Zulu",
+    ]);
+    expect(useSidebarOrderStore.getState().projectOrder).toEqual(
+      result.current.projects.map((project) => project.viewKey),
+    );
+  });
+
+  it("keeps Created workspace order from cached timestamps before serverInfo arrives", async () => {
+    act(() => {
+      setHostProfiles([makeHost(HOST_A)]);
+      useSessionStore.getState().initializeSession(HOST_A, null as unknown as DaemonClient);
+      seedRuntimeWorkspaces(
+        HOST_A,
+        new Map([
+          [
+            "ws-alpha",
+            workspace({
+              id: "ws-alpha",
+              projectId: "proj-alpha",
+              projectDisplayName: "Alpha",
+              name: "alpha-older",
+              createdAt: new Date("2026-04-01T00:00:00.000Z"),
+            }),
+          ],
+          [
+            "ws-zulu",
+            workspace({
+              id: "ws-zulu",
+              projectId: "proj-alpha",
+              projectDisplayName: "Alpha",
+              name: "zulu-newer",
+              createdAt: new Date("2026-04-05T00:00:00.000Z"),
+            }),
+          ],
+        ]),
+      );
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(HOST_A, true);
+    });
+
+    const { result } = renderHook(() => useSidebarWorkspacesList({ hostFilters: [HOST_A] }));
+
+    expect(result.current.workspaceSortSupported).toBe(true);
+    expect(result.current.projects[0]?.workspaces.map((entry) => entry.workspaceId)).toEqual([
+      "ws-zulu",
+      "ws-alpha",
+    ]);
+
+    await act(async () => {
+      useSessionStore.getState().updateSessionServerInfo(HOST_A, {
+        serverId: HOST_A,
+        hostname: "host-a",
+        version: "0.18.1",
+        features: { workspaceSortTimes: true },
+      });
+      useSessionStore.getState().setHasHydratedWorkspaces(HOST_A, true);
+    });
+
+    expect(result.current.workspaceSortSupported).toBe(true);
+    expect(result.current.projects[0]?.workspaces.map((entry) => entry.workspaceId)).toEqual([
+      "ws-zulu",
+      "ws-alpha",
+    ]);
   });
 });

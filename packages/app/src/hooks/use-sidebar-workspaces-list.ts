@@ -1,14 +1,17 @@
-import { useHostFeatureMap } from "@/runtime/host-features";
 import { useCallback, useEffect, useMemo } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore } from "@/stores/session-store";
-import { useWorkspaceDirectoryServerIds } from "@/stores/session-store-hooks";
+import {
+  useHydratedWorkspaceServerIds,
+  useWorkspaceDirectoryServerIds,
+  useWorkspaceSortSupported,
+  useWorkspaceStructure,
+} from "@/stores/session-store-hooks";
 import { workspaceEqualityFns } from "@/stores/session-store-hooks/selectors";
-import { useWorkspaceStructure } from "@/stores/session-store-hooks";
 import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
-import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
-import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useSidebarOrderStore, useSidebarOrderStoreHydrated } from "@/stores/sidebar-order-store";
+import { useSidebarViewStore, useSidebarViewStoreHydrated } from "@/stores/sidebar-view-store";
 import {
   createSidebarWorkspacePlacementSelector,
   computeSidebarOrderUpdates,
@@ -136,14 +139,16 @@ export function useSidebarWorkspacesList(options?: {
     reconcileHostFilters(allServerIds);
   }, [allServerIds, hostRegistryLoaded, reconcileHostFilters]);
 
+  const hasHydratedOrderStore = useSidebarOrderStoreHydrated();
+  const hasHydratedViewStore = useSidebarViewStoreHydrated();
   const persistedProjectOrder = useSidebarOrderStore((state) => state.projectOrder ?? EMPTY_ORDER);
 
   const directoryServerIds = useWorkspaceDirectoryServerIds(serverIds);
+  const hydratedServerIds = useHydratedWorkspaceServerIds(serverIds);
 
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
-  const sortSupport = useHostFeatureMap(directoryServerIds, "workspaceSortTimes");
-  const workspaceSortSupported = [...sortSupport.values()].every(Boolean);
+  const workspaceSortSupported = useWorkspaceSortSupported(directoryServerIds);
   const sort =
     groupMode === "project" && (workspaceSort === "manual" || workspaceSortSupported)
       ? workspaceSort
@@ -164,21 +169,40 @@ export function useSidebarWorkspacesList(options?: {
       ? sidebarModel.projectNamesByViewKey
       : EMPTY_PROJECT_NAMES;
 
+  const allDirectoryHostsReady =
+    serverIds.length > 0 && directoryServerIds.length === serverIds.length;
+  const allHostsHydrated = serverIds.length > 0 && hydratedServerIds.length === serverIds.length;
+
   useEffect(() => {
+    if (!isActive || !hasHydratedOrderStore || !hasHydratedViewStore || !allDirectoryHostsReady) {
+      return;
+    }
     const orderStore = useSidebarOrderStore.getState();
+    const canSeedInitialProjectOrder = allHostsHydrated || persistedProjectOrder.length > 0;
     const updates = computeSidebarOrderUpdates({
       projects,
       persistedProjectOrder,
       getWorkspaceOrder: sort === "manual" ? orderStore.getWorkspaceOrder : undefined,
     });
 
-    if (updates.projectOrder) {
+    if (updates.projectOrder && canSeedInitialProjectOrder) {
       orderStore.setProjectOrder(updates.projectOrder);
     }
     for (const update of updates.workspaceOrders) {
-      orderStore.setWorkspaceOrder(update.projectViewKey, update.order);
+      if (allHostsHydrated || orderStore.getWorkspaceOrder(update.projectViewKey).length > 0) {
+        orderStore.setWorkspaceOrder(update.projectViewKey, update.order);
+      }
     }
-  }, [persistedProjectOrder, projects, sort]);
+  }, [
+    allDirectoryHostsReady,
+    allHostsHydrated,
+    hasHydratedOrderStore,
+    hasHydratedViewStore,
+    isActive,
+    persistedProjectOrder,
+    projects,
+    sort,
+  ]);
 
   const refreshAll = useCallback(() => {
     if (!isActive) return;

@@ -1,9 +1,16 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import type { StateStorage } from "zustand/middleware";
 import {
   computeSidebarOrderUpdates,
   type SidebarProjectEntry,
 } from "@/hooks/sidebar-workspaces-view-model";
-import { migrateSidebarOrderState, useSidebarOrderStore } from "./sidebar-order-store";
+import {
+  createSidebarOrderPersistStorage,
+  migrateSidebarOrderState,
+  SIDEBAR_ORDER_STORAGE_KEY,
+  SIDEBAR_ORDER_STORE_VERSION,
+  useSidebarOrderStore,
+} from "./sidebar-order-store";
 
 describe("migrateSidebarOrderState", () => {
   it("preserves legacy workspace ordering across hosts", () => {
@@ -143,4 +150,96 @@ it("preserves spaces in saved workspace scopes and identities", () => {
     migrateSidebarOrderState({ workspaceOrderByProject: { "project ": ["host:b ", "host:a "] } })
       .workspaceOrderByProject,
   ).toEqual({ "project ": ["host:b ", "host:a "] });
+});
+
+describe("sidebar order persistence storage", () => {
+  function createMemoryStorage(): StateStorage & { values: Map<string, string> } {
+    const values = new Map<string, string>();
+    return {
+      values,
+      getItem: (name) => values.get(name) ?? null,
+      setItem: (name, value) => {
+        values.set(name, value);
+      },
+      removeItem: (name) => {
+        values.delete(name);
+      },
+    };
+  }
+
+  it("reloads persisted v3 order and accepts subsequent writes across restarts", async () => {
+    const backing = createMemoryStorage();
+    const firstSession = createSidebarOrderPersistStorage(backing);
+    const saved = {
+      state: {
+        projectOrder: ["project-b", "project-a"],
+        pinnedWorkspaceOrder: ["host-a:pin-2", "host-a:pin-1"],
+        workspaceOrderByProject: { "project-a": ["host-a:two", "host-a:one"] },
+      },
+      version: SIDEBAR_ORDER_STORE_VERSION,
+    };
+
+    await firstSession.setItem(SIDEBAR_ORDER_STORAGE_KEY, saved);
+
+    const restartedSession = createSidebarOrderPersistStorage(backing);
+    await expect(restartedSession.getItem(SIDEBAR_ORDER_STORAGE_KEY)).resolves.toEqual(saved);
+
+    const updated = {
+      state: {
+        ...saved.state,
+        projectOrder: ["project-a", "project-b"],
+      },
+      version: SIDEBAR_ORDER_STORE_VERSION,
+    };
+    await restartedSession.setItem(SIDEBAR_ORDER_STORAGE_KEY, updated);
+
+    const thirdSession = createSidebarOrderPersistStorage(backing);
+    await expect(thirdSession.getItem(SIDEBAR_ORDER_STORAGE_KEY)).resolves.toEqual(updated);
+  });
+
+  it("migrates legacy v1 order to the current store version without losing data", async () => {
+    const backing = createMemoryStorage();
+    backing.values.set(
+      SIDEBAR_ORDER_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        state: {
+          projectOrder: ["project-b", "project-a"],
+          pinnedWorkspaceOrder: ["host-a:pin"],
+          workspaceOrderByProject: { "project-a": ["host-a:two", "host-a:one"] },
+        },
+      }),
+    );
+
+    const storage = createSidebarOrderPersistStorage(backing);
+    await expect(storage.getItem(SIDEBAR_ORDER_STORAGE_KEY)).resolves.toEqual({
+      version: SIDEBAR_ORDER_STORE_VERSION,
+      state: {
+        projectOrder: ["project-b", "project-a"],
+        pinnedWorkspaceOrder: ["host-a:pin"],
+        workspaceOrderByProject: { "project-a": ["host-a:two", "host-a:one"] },
+      },
+    });
+  });
+
+  it("retains future-version order without overwriting it", async () => {
+    const backing = createMemoryStorage();
+    const futurePayload = JSON.stringify({
+      version: SIDEBAR_ORDER_STORE_VERSION + 1,
+      state: { projectOrder: ["future-project"] },
+    });
+    backing.values.set(SIDEBAR_ORDER_STORAGE_KEY, futurePayload);
+
+    const storage = createSidebarOrderPersistStorage(backing);
+    await expect(storage.getItem(SIDEBAR_ORDER_STORAGE_KEY)).rejects.toThrow(
+      "needs a newer client",
+    );
+    await expect(
+      storage.setItem(SIDEBAR_ORDER_STORAGE_KEY, {
+        version: SIDEBAR_ORDER_STORE_VERSION,
+        state: { projectOrder: ["fallback"] },
+      }),
+    ).rejects.toThrow("Cannot overwrite unreadable saved");
+    expect(backing.values.get(SIDEBAR_ORDER_STORAGE_KEY)).toBe(futurePayload);
+  });
 });

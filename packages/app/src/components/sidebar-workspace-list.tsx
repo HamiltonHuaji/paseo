@@ -2394,9 +2394,15 @@ function ProjectModeList({
     (projectViewKey: string, reorderedWorkspaces: SidebarWorkspacePlacement[]) => {
       const reorderedWorkspaceKeys = reorderedWorkspaces.map((workspace) => workspace.workspaceKey);
       const currentWorkspaceOrder = getWorkspaceOrder(projectViewKey);
+      const baseOrder =
+        currentWorkspaceOrder.length > 0
+          ? currentWorkspaceOrder
+          : (unpinnedProjects
+              .find((project) => project.viewKey === projectViewKey)
+              ?.workspaces.map((workspace) => workspace.workspaceKey) ?? []);
       if (
         !hasVisibleOrderChanged({
-          currentOrder: currentWorkspaceOrder,
+          currentOrder: baseOrder,
           reorderedVisibleKeys: reorderedWorkspaceKeys,
         })
       ) {
@@ -2406,12 +2412,12 @@ function ProjectModeList({
       setWorkspaceOrder(
         projectViewKey,
         mergeWithRemainder({
-          currentOrder: currentWorkspaceOrder,
+          currentOrder: baseOrder,
           reorderedVisibleKeys: reorderedWorkspaceKeys,
         }),
       );
     },
-    [getWorkspaceOrder, setWorkspaceOrder],
+    [getWorkspaceOrder, setWorkspaceOrder, unpinnedProjects],
   );
 
   const handleWorktreeCreated = useCallback((workspaceId: string) => {

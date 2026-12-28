@@ -1,9 +1,13 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useSyncExternalStore } from "react";
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { persist, type StateStorage } from "zustand/middleware";
 import { z } from "zod";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import { parseStoredValue } from "@/storage/persisted-value";
+
+export const SIDEBAR_ORDER_STORAGE_KEY = "sidebar-project-workspace-order";
+export const SIDEBAR_ORDER_STORE_VERSION = 3;
 
 interface SidebarOrderStoreState {
   projectOrder: string[];
@@ -151,6 +155,13 @@ export function migrateSidebarOrderState(persistedState: unknown): {
   };
 }
 
+export function createSidebarOrderPersistStorage(backingStorage: StateStorage = AsyncStorage) {
+  return createValidatedPersistStorage(backingStorage, SidebarOrderPersistedStateSchema, {
+    version: SIDEBAR_ORDER_STORE_VERSION,
+    migrate: migrateSidebarOrderState,
+  });
+}
+
 export const useSidebarOrderStore = create<SidebarOrderStoreState>()(
   persist(
     (set, get) => ({
@@ -180,18 +191,44 @@ export const useSidebarOrderStore = create<SidebarOrderStoreState>()(
       },
     }),
     {
-      name: "sidebar-project-workspace-order",
-      storage: createValidatedPersistStorage(AsyncStorage, SidebarOrderPersistedStateSchema, {
-        version: 1,
-        migrate: migrateSidebarOrderState,
-      }),
+      name: SIDEBAR_ORDER_STORAGE_KEY,
+      storage: createSidebarOrderPersistStorage(),
       partialize: (state) => ({
         projectOrder: state.projectOrder,
         pinnedWorkspaceOrder: state.pinnedWorkspaceOrder,
         workspaceOrderByProject: state.workspaceOrderByProject,
       }),
-      version: 3,
+      version: SIDEBAR_ORDER_STORE_VERSION,
       migrate: migrateSidebarOrderState,
+      onRehydrateStorage: () => (_state, error) => {
+        if (error) {
+          console.warn(
+            `Cannot load saved ${SIDEBAR_ORDER_STORAGE_KEY}; original data was retained`,
+            error,
+          );
+        }
+      },
     },
   ),
 );
+
+function subscribeSidebarOrderHydration(onStoreChange: () => void): () => void {
+  const unsubscribeHydrate = useSidebarOrderStore.persist.onHydrate(onStoreChange);
+  const unsubscribeFinish = useSidebarOrderStore.persist.onFinishHydration(onStoreChange);
+  return () => {
+    unsubscribeHydrate();
+    unsubscribeFinish();
+  };
+}
+
+function getSidebarOrderHydrated(): boolean {
+  return useSidebarOrderStore.persist.hasHydrated();
+}
+
+export function useSidebarOrderStoreHydrated(): boolean {
+  return useSyncExternalStore(
+    subscribeSidebarOrderHydration,
+    getSidebarOrderHydrated,
+    getSidebarOrderHydrated,
+  );
+}

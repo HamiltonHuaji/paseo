@@ -8,6 +8,7 @@ import {
   selectHasHydratedWorkspaces,
   selectHydratedWorkspaceServerIds,
   selectWorkspaceDirectoryServerIds,
+  selectWorkspaceSortSupported,
   selectHasWorkspaces,
   selectProjectOrder,
   selectProjectRootPaths,
@@ -80,6 +81,14 @@ export function useWorkspaceDirectoryServerIds(serverIds: string[]): string[] {
     useSessionStore,
     (state) => selectWorkspaceDirectoryServerIds(state, serverIds),
     workspaceEqualityFns.deep,
+  );
+}
+
+export function useWorkspaceSortSupported(serverIds: readonly string[]): boolean {
+  return useStoreWithEqualityFn(
+    useSessionStore,
+    (state) => selectWorkspaceSortSupported(state, serverIds),
+    workspaceEqualityFns.identity,
   );
 }
 

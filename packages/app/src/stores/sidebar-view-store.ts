@@ -1,5 +1,6 @@
 import type { WorkspaceSort } from "@/projects/workspace-structure";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { persist, type StateStorage } from "zustand/middleware";
 import { z } from "zod";
@@ -256,4 +257,25 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
 
 function emptyLabelFilter(): SidebarLabelFilter {
   return { labels: [] };
+}
+
+function subscribeSidebarViewHydration(onStoreChange: () => void): () => void {
+  const unsubscribeHydrate = useSidebarViewStore.persist.onHydrate(onStoreChange);
+  const unsubscribeFinish = useSidebarViewStore.persist.onFinishHydration(onStoreChange);
+  return () => {
+    unsubscribeHydrate();
+    unsubscribeFinish();
+  };
+}
+
+function getSidebarViewHydrated(): boolean {
+  return useSidebarViewStore.persist.hasHydrated();
+}
+
+export function useSidebarViewStoreHydrated(): boolean {
+  return useSyncExternalStore(
+    subscribeSidebarViewHydration,
+    getSidebarViewHydrated,
+    getSidebarViewHydrated,
+  );
 }
