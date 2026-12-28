@@ -16,7 +16,10 @@ import {
 } from "./native-schema.js";
 
 export const HISTORY_PAGE_SIZE = 50;
-interface StepBounds {
+export const EMPTY_METADATA_PAGE_BOUNDS = { startIndex: 0, endIndexExclusive: 0 } as const;
+export const STATE_READ_TIMEOUT_MS = 90_000;
+export const STATE_STREAM_HANDSHAKE_TIMEOUT_MS = 90_000;
+export interface StepBounds {
   startIndex: number;
   endIndexExclusive?: number;
 }
@@ -75,15 +78,23 @@ export function indexedSteps(state: NativeState): Array<{ index: number; step: N
     .sort((a, b) => a.index - b.index);
 }
 
+function formatStepBounds(bounds: StepBounds): string {
+  return bounds.endIndexExclusive === undefined
+    ? `${bounds.startIndex}..end`
+    : `${bounds.startIndex}..${bounds.endIndexExclusive}`;
+}
+
 export function streamState(
   rpc: AntigravityRpc,
   conversationId: string,
   signal: AbortSignal,
   bounds: StepBounds = { startIndex: -HISTORY_PAGE_SIZE },
+  handshakeTimeoutMs: number | null = STATE_STREAM_HANDSHAKE_TIMEOUT_MS,
 ) {
   // The Hub returns both entire execution logs on every page unless bounded
-  // separately. Paseo only consumes the metadata attached to individual steps.
-  const emptyPage = { startIndex: 0, endIndexExclusive: 0 };
+  // separately. Keep FULL verbosity because AGY applies the metadata page bounds
+  // before verbosity truncation, whereas PROD_UI strips metadata.toolCall,
+  // argumentsJson, userInput.userConfig and plannerResponse.modifiedResponse.
   return rpc.stream({
     method: "StreamAgentStateUpdates",
     body: {
@@ -91,28 +102,39 @@ export function streamState(
       subscriberId: randomUUID(),
       disableRehydration: true,
       initialStepsPageBounds: bounds,
-      initialGeneratorMetadatasPageBounds: emptyPage,
-      initialExecutorMetadatasPageBounds: emptyPage,
+      initialGeneratorMetadatasPageBounds: EMPTY_METADATA_PAGE_BOUNDS,
+      initialExecutorMetadatasPageBounds: EMPTY_METADATA_PAGE_BOUNDS,
       trajectoryVerbosity: "CLIENT_TRAJECTORY_VERBOSITY_FULL",
     },
     schema: StateResponse,
     signal,
+    timeoutMs: handshakeTimeoutMs,
   });
 }
 
 export async function readState(
   rpc: AntigravityRpc,
   conversationId: string,
-  bounds?: StepBounds,
+  bounds: StepBounds = { startIndex: -HISTORY_PAGE_SIZE },
   signal?: AbortSignal,
+  timeoutMs = STATE_READ_TIMEOUT_MS,
 ): Promise<NativeState> {
-  const deadline = AbortSignal.timeout(30_000);
-  const stream = streamState(
-    rpc,
-    conversationId,
-    signal ? AbortSignal.any([deadline, signal]) : deadline,
-    bounds,
-  );
+  const startedAt = Date.now();
+  const deadline = new AbortController();
+  const timer = setTimeout(() => {
+    const elapsedMs = Date.now() - startedAt;
+    deadline.abort(
+      new DOMException(
+        `Timed out after ${elapsedMs}ms (limit ${timeoutMs}ms) waiting for state snapshot (${conversationId}, steps ${formatStepBounds(bounds)})`,
+        "TimeoutError",
+      ),
+    );
+  }, timeoutMs);
+  timer.unref?.();
+  const combined = signal ? AbortSignal.any([deadline.signal, signal]) : deadline.signal;
+  // Disable the inner stream handshake timer so this single bounded deadline owns
+  // both cold-start handshake and receiving the initial state frame.
+  const stream = streamState(rpc, conversationId, combined, bounds, null);
   try {
     const first = await stream.next();
     if (first.done) throw new Error("Antigravity returned no history snapshot");
@@ -120,6 +142,7 @@ export async function readState(
       throw new Error("Antigravity returned another conversation");
     return first.value.update;
   } finally {
+    clearTimeout(timer);
     await stream.return(undefined);
   }
 }

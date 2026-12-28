@@ -7,8 +7,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import pino from "pino";
 import { startBranch } from "./branch.js";
-import { AntigravityRpc, AntigravityRpcError } from "./native-rpc.js";
-import { AntigravityHistoryReader, completedBoundary, messageId } from "./history.js";
+import {
+  AntigravityRpc,
+  AntigravityRpcError,
+  DEFAULT_STREAM_HANDSHAKE_TIMEOUT_MS,
+} from "./native-rpc.js";
+import {
+  AntigravityHistoryReader,
+  EMPTY_METADATA_PAGE_BOUNDS,
+  STATE_READ_TIMEOUT_MS,
+  STATE_STREAM_HANDSHAKE_TIMEOUT_MS,
+  completedBoundary,
+  messageId,
+  readState,
+} from "./history.js";
 import { AntigravitySession } from "./session.js";
 import { cascadeConfig, sessionSpec } from "./configuration.js";
 import { AntigravityClient, nativeHandle } from "./client.js";
@@ -86,6 +98,213 @@ async function closeMockRpcServer(
   abort.abort();
   server.closeAllConnections();
   await new Promise<void>((resolve) => server.close(() => resolve()));
+}
+
+function buildLargeHistorySteps(childId: string): { steps: NativeStep[]; lastTurnStart: number } {
+  const steps: NativeStep[] = [];
+  // Build a 260-step multi-turn history where the last turn starts >50 steps before the end
+  // so initialize()/loadConfiguration() must fetch it separately from the tail page.
+  for (let i = 0; i < 195; i++) {
+    steps.push(i % 2 === 0 ? user(`turn-${i}`) : assistant(`reply-${i}`));
+  }
+  const lastTurnStart = steps.length;
+  const inheritedUser = user("last-turn-start");
+  inheritedUser.userInput!.userConfig = { inheritedCascadeSetting: "keep-from-user-config" };
+  inheritedUser.userInput!.userAgentSpec = {
+    builtinAgent: {
+      cascadeConfig: {
+        plannerConfig: {
+          toolConfig: {
+            permissionConfig: {
+              effectiveGrants: { allow: ["read_file(/inherited-user-grant)"] },
+            },
+          },
+        },
+      },
+    },
+  };
+  steps.push(inheritedUser);
+  for (let i = 0; i < 58; i++) {
+    steps.push({
+      type: "CORTEX_STEP_TYPE_VIEW_FILE",
+      status: "CORTEX_STEP_STATUS_DONE",
+      metadata: {
+        createdAt: new Date().toISOString(),
+        modelApiContentId: `view-${i}`,
+        toolCall: {
+          id: `call-view-${i}`,
+          name: "view_file",
+          argumentsJson: JSON.stringify({ path: `/workspace/file-${i}.ts` }),
+        },
+      },
+      viewFile: { content: `file-${i}` },
+    });
+  }
+  steps.push(
+    {
+      type: "CORTEX_STEP_TYPE_GENERIC",
+      status: "CORTEX_STEP_STATUS_DONE",
+      metadata: {
+        createdAt: new Date().toISOString(),
+        modelApiContentId: "generic-tool",
+        toolCall: {
+          id: "call-generic",
+          name: "custom_mcp_tool",
+          argumentsJson: JSON.stringify({ query: "keep-args" }),
+        },
+      },
+      generic: { ok: true },
+    },
+    {
+      type: "CORTEX_STEP_TYPE_RUN_COMMAND",
+      status: "CORTEX_STEP_STATUS_DONE",
+      metadata: {
+        createdAt: new Date().toISOString(),
+        modelApiContentId: "run-cmd",
+        toolCall: { id: "call-cmd", name: "run_command" },
+      },
+      runCommand: {
+        commandLine: "echo full-output",
+        cwd: "/workspace",
+        exitCode: 0,
+        combinedOutput: { full: "full-output" },
+      },
+    },
+    {
+      type: "CORTEX_STEP_TYPE_INVOKE_SUBAGENT",
+      status: "CORTEX_STEP_STATUS_DONE",
+      metadata: {
+        createdAt: new Date().toISOString(),
+        modelApiContentId: "subagent-step",
+        toolCall: { id: "call-subagent", name: "invoke_subagent" },
+      },
+      invokeSubagent: {
+        subagents: [{ typeName: "research", role: "Codebase Researcher" }],
+        results: [{ conversationId: childId }],
+      },
+    },
+    {
+      type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+      status: "CORTEX_STEP_STATUS_DONE",
+      metadata: { createdAt: new Date().toISOString(), modelApiContentId: "final-reply" },
+      plannerResponse: {
+        thinking: "checked history",
+        response: "raw response",
+        modifiedResponse: "modified response",
+      },
+    },
+  );
+  return { steps, lastTurnStart };
+}
+
+async function largeHistoryHub() {
+  const parentId = randomUUID();
+  const childId = randomUUID();
+  const parentTrajectoryId = randomUUID();
+  const childTrajectoryId = randomUUID();
+  const calls: Array<{ method: string; body: Record<string, unknown> }> = [];
+  const subscriptions = new Map<string, Set<ServerResponse>>();
+  let parentIdle = true;
+  const { steps: parentSteps, lastTurnStart } = buildLargeHistorySteps(childId);
+  const childSteps: NativeStep[] = [user("child task"), assistant("child answer")];
+
+  const stateFor = (
+    id: string,
+    bounds?: { startIndex: number; endIndexExclusive?: number },
+  ): NativeState => {
+    const isChild = id === childId;
+    const steps = isChild ? childSteps : parentSteps;
+    const start = bounds
+      ? Math.max(0, bounds.startIndex < 0 ? steps.length + bounds.startIndex : bounds.startIndex)
+      : Math.max(0, steps.length - 50);
+    const end = bounds?.endIndexExclusive ?? steps.length;
+    const page = steps.slice(start, end);
+    return {
+      conversationId: id,
+      trajectoryId: isChild ? childTrajectoryId : parentTrajectoryId,
+      status: isChild || parentIdle ? "CASCADE_RUN_STATUS_IDLE" : "CASCADE_RUN_STATUS_RUNNING",
+      executableStatus: "CASCADE_RUN_STATUS_IDLE",
+      executorLoopStatus:
+        isChild || parentIdle ? "CASCADE_RUN_STATUS_IDLE" : "CASCADE_RUN_STATUS_RUNNING",
+      fullyIdle: isChild || parentIdle,
+      mainTrajectoryUpdate: {
+        stepsUpdate: {
+          indices: page.map((_, offset) => start + offset),
+          steps: page,
+          totalLength: steps.length,
+        },
+      },
+      turnsUpdate: {
+        turns: steps.flatMap((step, index) =>
+          step.userInput ? [{ index, startStepIndex: index }] : [],
+        ),
+        totalLength: steps.filter((step) => step.userInput).length,
+      },
+      backgroundTasksUpdate: { indices: [], backgroundTasks: [], totalLength: 0 },
+      pendingAgentMessagesUpdate: { pendingAgentMessages: [], totalLength: 0 },
+    };
+  };
+
+  const trackSubscription = (id: string, res: ServerResponse) => {
+    let subs = subscriptions.get(id);
+    if (!subs) {
+      subs = new Set();
+      subscriptions.set(id, subs);
+    }
+    subs.add(res);
+    res.once("close", () => {
+      subs.delete(res);
+    });
+  };
+
+  const pushParentUpdate = () => {
+    const data = Buffer.from(JSON.stringify({ update: stateFor(parentId) }));
+    const prefix = Buffer.alloc(5);
+    prefix.writeUInt32BE(data.length, 1);
+    for (const sub of subscriptions.get(parentId) ?? []) {
+      sub.write(prefix);
+      sub.write(data);
+    }
+  };
+
+  const rpc = await startMockRpcServer(async ({ method, body, res }) => {
+    calls.push({ method, body });
+    if (method === "StreamAgentStateUpdates") {
+      // Fail loudly if any caller omits empty generator/executor metadata bounds
+      // (simulating the 37MB+ whole-trajectory metadata blowup).
+      const genBounds = body.initialGeneratorMetadatasPageBounds;
+      const execBounds = body.initialExecutorMetadatasPageBounds;
+      if (
+        JSON.stringify(genBounds) !== JSON.stringify(EMPTY_METADATA_PAGE_BOUNDS) ||
+        JSON.stringify(execBounds) !== JSON.stringify(EMPTY_METADATA_PAGE_BOUNDS)
+      ) {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ message: "Missing empty metadata page bounds" }));
+        return;
+      }
+      const id = z.string().parse(body.conversationId);
+      const bounds = body.initialStepsPageBounds as
+        | { startIndex: number; endIndexExclusive?: number }
+        | undefined;
+      writeConnectFrame(res, stateFor(id, bounds));
+      trackSubscription(id, res);
+      return;
+    }
+    if (method === "SendUserCascadeMessage") {
+      const items = z.array(z.object({ text: z.string() })).parse(body.items ?? []);
+      const text = items.map((item) => item.text).join("\n");
+      parentSteps.push(user(text, z.string().optional().parse(body.clientMessageId)));
+      parentIdle = false;
+      pushParentUpdate();
+    }
+    if (method === "CancelCascadeInvocation") {
+      parentIdle = true;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end("{}");
+  });
+
+  return { rpc, parentId, childId, lastTurnStart, calls };
 }
 
 function user(text: string, clientMessageId = randomUUID()): NativeStep {
@@ -451,6 +670,126 @@ describe("native Antigravity request lifetime", () => {
     controller.abort(new Error("Hub exited"));
     await rejected;
   });
+
+  it("honors timeoutMs: null on stream and reports diagnosable handshake timeouts", async () => {
+    expect(DEFAULT_STREAM_HANDSHAKE_TIMEOUT_MS).toBe(90_000);
+    expect(STATE_STREAM_HANDSHAKE_TIMEOUT_MS).toBe(90_000);
+    expect(STATE_READ_TIMEOUT_MS).toBe(90_000);
+
+    let mode: "hang" | "delay" = "hang";
+    const rpc = await startMockRpcServer(async ({ res }) => {
+      if (mode === "hang") return;
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      writeConnectFrame(res, { ok: true });
+    });
+
+    const timedOut = rpc.stream({
+      method: "StreamAgentStateUpdates",
+      body: { conversationId: "conv-hang" },
+      schema: z.unknown(),
+      timeoutMs: 35,
+    });
+    await expect(timedOut.next()).rejects.toMatchObject({
+      method: "StreamAgentStateUpdates",
+      code: "deadline_exceeded",
+      message: expect.stringMatching(
+        /Native stream handshake timed out after \d+ms \(limit 35ms\)/,
+      ),
+    });
+
+    mode = "delay";
+    const unbounded = rpc.stream({
+      method: "StreamAgentStateUpdates",
+      body: { conversationId: "conv-delay" },
+      schema: z.object({ update: z.object({ ok: z.boolean() }) }),
+      timeoutMs: null,
+    });
+    await expect(unbounded.next()).resolves.toMatchObject({
+      done: false,
+      value: { update: { ok: true } },
+    });
+    await unbounded.return(undefined);
+  });
+
+  it("enforces one diagnosable deadline across handshake and first frame in readState", async () => {
+    let sendHeadersOnly = true;
+    const rpc = await startMockRpcServer(async ({ res }) => {
+      if (sendHeadersOnly) {
+        res.writeHead(200, { "Content-Type": "application/connect+json" });
+        res.flushHeaders();
+        // Keep the stream open without emitting the initial snapshot frame.
+        return;
+      }
+      // Stall before sending HTTP headers.
+    });
+
+    const stalledAfterHeaders = readState(
+      rpc,
+      "conv-stalled-frame",
+      { startIndex: -50 },
+      undefined,
+      50,
+    );
+    await expect(stalledAfterHeaders).rejects.toMatchObject({
+      method: "StreamAgentStateUpdates",
+      code: "deadline_exceeded",
+      message: expect.stringMatching(
+        /Timed out after \d+ms \(limit 50ms\) waiting for state snapshot \(conv-stalled-frame, steps -50\.\.end\)/,
+      ),
+    });
+
+    sendHeadersOnly = false;
+    const callerPreempted = readState(
+      rpc,
+      "conv-caller-abort",
+      { startIndex: 0, endIndexExclusive: 5 },
+      AbortSignal.timeout(40),
+      60_000,
+    );
+    await expect(callerPreempted).rejects.toMatchObject({
+      method: "StreamAgentStateUpdates",
+      code: "deadline_exceeded",
+    });
+  });
+
+  it("decodes multi-megabyte and split Connect frames without framing corruption", async () => {
+    const bigText = "x".repeat(2 * 1024 * 1024);
+    const frameFor = (flags: number, value: unknown) => {
+      const payload = Buffer.from(JSON.stringify(value));
+      const header = Buffer.alloc(5);
+      header[0] = flags;
+      header.writeUInt32BE(payload.length, 1);
+      return Buffer.concat([header, payload]);
+    };
+    const combined = Buffer.concat([
+      frameFor(0, { seq: 1, text: bigText }),
+      frameFor(0, { seq: 2, text: "tail" }),
+      frameFor(2, {}),
+    ]);
+    const rpc = await startMockRpcServer(async ({ res }) => {
+      res.writeHead(200, { "Content-Type": "application/connect+json" });
+      // Split the first 5-byte header across 1 + 2 + 2 bytes, then stream 4 KiB slices.
+      res.write(combined.subarray(0, 1));
+      res.write(combined.subarray(1, 3));
+      res.write(combined.subarray(3, 5));
+      for (let offset = 5; offset < combined.length; offset += 4096) {
+        res.write(combined.subarray(offset, Math.min(combined.length, offset + 4096)));
+      }
+      res.end();
+    });
+
+    const received = await Array.fromAsync(
+      rpc.stream({
+        method: "StreamAgentStateUpdates",
+        body: {},
+        schema: z.object({ seq: z.number(), text: z.string() }),
+      }),
+    );
+    expect(received).toHaveLength(2);
+    expect(received[0]!.seq).toBe(1);
+    expect(received[0]!.text.length).toBe(bigText.length);
+    expect(received[1]).toEqual({ seq: 2, text: "tail" });
+  });
 });
 
 describe("native Antigravity history", () => {
@@ -469,8 +808,138 @@ describe("native Antigravity history", () => {
       expect(body).toMatchObject({
         disableRehydration: true,
         trajectoryVerbosity: "CLIENT_TRAJECTORY_VERBOSITY_FULL",
-        initialGeneratorMetadatasPageBounds: { startIndex: 0, endIndexExclusive: 0 },
-        initialExecutorMetadatasPageBounds: { startIndex: 0, endIndexExclusive: 0 },
+        initialGeneratorMetadatasPageBounds: EMPTY_METADATA_PAGE_BOUNDS,
+        initialExecutorMetadatasPageBounds: EMPTY_METADATA_PAGE_BOUNDS,
+      });
+    }
+  });
+
+  it("enforces empty metadata bounds on large histories, subagents and stop polling while preserving FULL step fields", async () => {
+    const hub = await largeHistoryHub();
+
+    // 1. Page through the entire 260-step history and verify identity, turns and FULL-verbosity fields.
+    const reader = new AntigravityHistoryReader(hub.rpc, hub.parentId, async () => undefined);
+    const pages = [];
+    let cursor: string | undefined;
+    do {
+      const page = await reader.readBefore(cursor);
+      pages.push(page);
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    await reader.close();
+    expect(pages.length).toBe(6);
+    const allEntries = pages.toReversed().flatMap((page) => page.entries);
+    expect(allEntries.at(-1)).toMatchObject({
+      turnId: `${hub.parentId}:${hub.lastTurnStart}`,
+      item: { type: "assistant_message", text: "modified response" },
+    });
+    expect(allEntries).toContainEqual(
+      expect.objectContaining({
+        turnId: `${hub.parentId}:${hub.lastTurnStart}`,
+        item: expect.objectContaining({
+          type: "tool_call",
+          callId: "call-view-57",
+          name: "view_file",
+          detail: expect.objectContaining({
+            type: "unknown",
+            input: { path: "/workspace/file-57.ts" },
+          }),
+        }),
+      }),
+    );
+    expect(allEntries).toContainEqual(
+      expect.objectContaining({
+        item: expect.objectContaining({
+          type: "tool_call",
+          callId: "call-generic",
+          name: "custom_mcp_tool",
+          detail: expect.objectContaining({
+            type: "unknown",
+            input: { query: "keep-args" },
+          }),
+        }),
+      }),
+    );
+    expect(allEntries).toContainEqual(
+      expect.objectContaining({
+        item: expect.objectContaining({
+          type: "tool_call",
+          callId: "call-cmd",
+          detail: expect.objectContaining({ type: "shell", output: "full-output" }),
+        }),
+      }),
+    );
+
+    // 2. Open interactive session: triggers initialize, out-of-window loadConfiguration,
+    //    live parent observer, and child subagent live observer.
+    const session = new AntigravitySession({
+      hub: { rpc: hub.rpc, close: async () => undefined },
+      handle: { provider: "antigravity", sessionId: hub.parentId },
+      config: { provider: "antigravity", cwd: "/workspace", model: "test", modeId: "default" },
+      getModels: async () =>
+        new AntigravityModels(ModelResponse.parse({ clientModelConfigs: [model] })),
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    await session.initialize();
+    releases.push(() => session.close());
+
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({ type: "upsert", id: hub.childId, status: "completed" }),
+        }),
+      ),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "provider_subagent",
+        event: expect.objectContaining({
+          type: "timeline",
+          id: hub.childId,
+          item: expect.objectContaining({ type: "assistant_message", text: "child answer" }),
+        }),
+      }),
+    );
+
+    // 3. Start a turn and interrupt: verify inherited userConfig & userAgentSpec survived
+    //    and stop() polls only -1.
+    await session.startTurn("Follow up");
+    const sendCall = hub.calls.find(({ method }) => method === "SendUserCascadeMessage");
+    expect(sendCall?.body).toMatchObject({
+      cascadeConfig: {
+        inheritedCascadeSetting: "keep-from-user-config",
+        plannerConfig: {
+          toolConfig: {
+            permissionConfig: {
+              effectiveGrants: {
+                allow: expect.arrayContaining(["read_file(/inherited-user-grant)"]),
+              },
+            },
+          },
+        },
+      },
+    });
+    await session.interrupt();
+
+    const stateCalls = hub.calls.filter(({ method }) => method === "StreamAgentStateUpdates");
+    const childCalls = stateCalls.filter(({ body }) => body.conversationId === hub.childId);
+    expect(childCalls.length).toBeGreaterThanOrEqual(1);
+    const cancelIndex = hub.calls.findIndex(({ method }) => method === "CancelCascadeInvocation");
+    const postCancelReads = hub.calls
+      .slice(cancelIndex + 1)
+      .filter(({ method }) => method === "StreamAgentStateUpdates");
+    expect(postCancelReads.length).toBeGreaterThanOrEqual(1);
+    for (const { body } of postCancelReads) {
+      expect(body.initialStepsPageBounds).toEqual({ startIndex: -1 });
+    }
+    for (const { body } of stateCalls) {
+      expect(body).toMatchObject({
+        disableRehydration: true,
+        trajectoryVerbosity: "CLIENT_TRAJECTORY_VERBOSITY_FULL",
+        initialGeneratorMetadatasPageBounds: EMPTY_METADATA_PAGE_BOUNDS,
+        initialExecutorMetadatasPageBounds: EMPTY_METADATA_PAGE_BOUNDS,
       });
     }
   });

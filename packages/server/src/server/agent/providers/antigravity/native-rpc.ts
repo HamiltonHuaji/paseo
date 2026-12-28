@@ -3,6 +3,8 @@ import { z } from "zod";
 
 const SERVICE = "/exa.language_server_pb.LanguageServerService/";
 const MAX_FRAME_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
+export const DEFAULT_STREAM_HANDSHAKE_TIMEOUT_MS = 90_000;
 const ErrorSchema = z.object({ code: z.string().optional(), message: z.string().optional() });
 const EndSchema = z.object({ error: ErrorSchema.optional() });
 
@@ -66,10 +68,24 @@ export class AntigravityRpc {
   }
 
   async call<T>(input: NativeRequest<T>): Promise<T> {
+    const startedAt = Date.now();
+    const timeoutMs = input.timeoutMs === null ? null : (input.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS);
+    const deadline = timeoutMs === null ? null : new AbortController();
+    const timer =
+      deadline === null || timeoutMs === null
+        ? null
+        : setTimeout(() => {
+            const elapsedMs = Date.now() - startedAt;
+            deadline.abort(
+              new DOMException(
+                `Native RPC timed out after ${elapsedMs}ms (limit ${timeoutMs}ms)`,
+                "TimeoutError",
+              ),
+            );
+          }, timeoutMs);
+    timer?.unref?.();
     const signals: AbortSignal[] = [this.options.signal];
-    if (input.timeoutMs !== null) {
-      signals.push(AbortSignal.timeout(input.timeoutMs ?? 30_000));
-    }
+    if (deadline) signals.push(deadline.signal);
     if (input.signal) signals.push(input.signal);
     const signal = AbortSignal.any(signals);
     let response: IncomingMessage | undefined;
@@ -81,11 +97,13 @@ export class AntigravityRpc {
     } catch (error) {
       throw requestError(input.method, signal, error);
     } finally {
+      if (timer !== null) clearTimeout(timer);
       response?.destroy();
     }
   }
 
   async *stream<T>(input: NativeRequest<T>): AsyncGenerator<T> {
+    const startedAt = Date.now();
     const canceled = new AbortController();
     const signal = AbortSignal.any([
       this.options.signal,
@@ -93,48 +111,153 @@ export class AntigravityRpc {
       ...(input.signal ? [input.signal] : []),
     ]);
     // Only the handshake has a deadline; an idle native subscription can remain silent.
-    const timer = setTimeout(
-      () => canceled.abort(new DOMException("Native stream handshake timed out", "TimeoutError")),
-      input.timeoutMs ?? 30_000,
-    );
+    const handshakeTimeoutMs =
+      input.timeoutMs === null ? null : (input.timeoutMs ?? DEFAULT_STREAM_HANDSHAKE_TIMEOUT_MS);
+    const timer =
+      handshakeTimeoutMs === null
+        ? null
+        : setTimeout(() => {
+            const elapsedMs = Date.now() - startedAt;
+            canceled.abort(
+              new DOMException(
+                `Native stream handshake timed out after ${elapsedMs}ms (limit ${handshakeTimeoutMs}ms)`,
+                "TimeoutError",
+              ),
+            );
+          }, handshakeTimeoutMs);
+    timer?.unref?.();
     let response: IncomingMessage | undefined;
+    const abortResponse = () => {
+      response?.destroy();
+    };
+    signal.addEventListener("abort", abortResponse, { once: true });
     try {
       response = await this.open({ ...input, streaming: true, signal });
-      clearTimeout(timer);
+      if (timer !== null) clearTimeout(timer);
+      if (signal.aborted) {
+        response.destroy();
+        signal.throwIfAborted();
+      }
       if (response.statusCode !== 200) {
         throw responseError(input.method, response, await readBody(response));
       }
-      let pending = Buffer.alloc(0);
+      const frames = new ConnectFrameBuffer();
       for await (const chunk of response) {
         if (!Buffer.isBuffer(chunk))
           throw new Error("Antigravity returned a non-binary stream chunk");
-        pending = Buffer.concat([pending, chunk]);
-        while (pending.length >= 5) {
-          const flags = pending[0]!;
-          const size = pending.readUInt32BE(1);
-          if (size > MAX_FRAME_BYTES) throw new Error("Antigravity response frame exceeds 64 MiB");
-          if (pending.length < size + 5) break;
-          const value: unknown = JSON.parse(pending.subarray(5, size + 5).toString("utf8"));
-          pending = pending.subarray(size + 5);
-          if (flags === 2) {
+        frames.push(chunk);
+        for (let frame = frames.shiftFrame(); frame !== null; frame = frames.shiftFrame()) {
+          const value: unknown = JSON.parse(frame.payload.toString("utf8"));
+          if (frame.flags === 2) {
             validateEndFrame(input.method, value);
             return;
           }
-          if (flags !== 0) throw new Error(`Unsupported Antigravity Connect frame flags: ${flags}`);
+          if (frame.flags !== 0)
+            throw new Error(`Unsupported Antigravity Connect frame flags: ${frame.flags}`);
           yield input.schema.parse(value);
         }
       }
       throw new Error(
-        pending.length
+        frames.length
           ? "Truncated Antigravity Connect frame"
           : "Antigravity stream ended without a terminal frame",
       );
     } catch (error) {
       throw requestError(input.method, signal, error);
     } finally {
-      clearTimeout(timer);
+      if (timer !== null) clearTimeout(timer);
+      signal.removeEventListener("abort", abortResponse);
       canceled.abort();
       response?.destroy();
+    }
+  }
+}
+
+class ConnectFrameBuffer {
+  private chunks: Buffer[] = [];
+  private headIndex = 0;
+  private offset = 0;
+  private totalBytes = 0;
+
+  get length(): number {
+    return this.totalBytes;
+  }
+
+  push(chunk: Buffer): void {
+    if (chunk.length === 0) return;
+    this.chunks.push(chunk);
+    this.totalBytes += chunk.length;
+  }
+
+  shiftFrame(): { flags: number; payload: Buffer } | null {
+    const header = this.peekHeader();
+    if (!header) return null;
+    if (header.size > MAX_FRAME_BYTES) throw new Error("Antigravity response frame exceeds 64 MiB");
+    if (this.totalBytes < header.size + 5) return null;
+    this.consume(5);
+    return { flags: header.flags, payload: this.consume(header.size) };
+  }
+
+  private peekHeader(): { flags: number; size: number } | null {
+    if (this.totalBytes < 5) return null;
+    const first = this.chunks[this.headIndex]!;
+    if (first.length - this.offset >= 5) {
+      return {
+        flags: first[this.offset]!,
+        size: first.readUInt32BE(this.offset + 1),
+      };
+    }
+    const header = Buffer.allocUnsafe(5);
+    let copied = 0;
+    let index = this.headIndex;
+    let pos = this.offset;
+    while (copied < 5) {
+      const chunk = this.chunks[index]!;
+      const take = Math.min(5 - copied, chunk.length - pos);
+      chunk.copy(header, copied, pos, pos + take);
+      copied += take;
+      index += 1;
+      pos = 0;
+    }
+    return { flags: header[0]!, size: header.readUInt32BE(1) };
+  }
+
+  private consume(byteCount: number): Buffer {
+    if (byteCount === 0) return Buffer.alloc(0);
+    const first = this.chunks[this.headIndex]!;
+    const available = first.length - this.offset;
+    if (byteCount <= available) {
+      const slice = first.subarray(this.offset, this.offset + byteCount);
+      this.offset += byteCount;
+      this.totalBytes -= byteCount;
+      if (this.offset === first.length) this.advanceHead();
+      return slice;
+    }
+    const out = Buffer.allocUnsafe(byteCount);
+    let copied = 0;
+    while (copied < byteCount) {
+      const head = this.chunks[this.headIndex]!;
+      const avail = head.length - this.offset;
+      const take = Math.min(byteCount - copied, avail);
+      head.copy(out, copied, this.offset, this.offset + take);
+      copied += take;
+      this.offset += take;
+      this.totalBytes -= take;
+      if (this.offset === head.length) this.advanceHead();
+    }
+    return out;
+  }
+
+  private advanceHead(): void {
+    this.chunks[this.headIndex] = Buffer.alloc(0);
+    this.headIndex += 1;
+    this.offset = 0;
+    if (this.headIndex === this.chunks.length) {
+      this.chunks = [];
+      this.headIndex = 0;
+    } else if (this.headIndex >= 64 && this.headIndex * 2 >= this.chunks.length) {
+      this.chunks = this.chunks.slice(this.headIndex);
+      this.headIndex = 0;
     }
   }
 }

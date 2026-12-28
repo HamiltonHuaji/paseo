@@ -994,7 +994,7 @@ export class AntigravitySession implements AgentSession {
     const signal = AbortSignal.timeout(30_000);
     while (true) {
       signal.throwIfAborted();
-      const state = await readState(this.hub.rpc, this.id, { startIndex: -50 }, signal);
+      const state = await readState(this.hub.rpc, this.id, { startIndex: -1 }, signal);
       if (state.fullyIdle) {
         this.uncertainInput = null;
         this.pendingWakeups = 0;

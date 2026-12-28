@@ -49,7 +49,16 @@ clobbering an existing Hub login or rewriting the user's global MCP configuratio
 History reads and state observations use `disableRehydration`; browsing a transcript must
 not acquire execution ownership. Sending input is the execution boundary. This differs from
 Codex's separate `thread/read` and `thread/resume` methods, not from the product's history
-contract. Fork boundaries are inclusive native steps; a fork adds its own provenance step.
+contract. Every `StreamAgentStateUpdates` call sets both `initialGeneratorMetadatasPageBounds`
+and `initialExecutorMetadatasPageBounds` to `{ startIndex: 0, endIndexExclusive: 0 }` so the Hub
+does not return whole-trajectory execution logs on every page or subscription. Keep
+`CLIENT_TRAJECTORY_VERBOSITY_FULL`: AGY applies the metadata page bounds before verbosity
+truncation, whereas `CLIENT_TRAJECTORY_VERBOSITY_PROD_UI` strips `metadata.toolCall`,
+`argumentsJson`, `userInput.userConfig`, and `plannerResponse.modifiedResponse` that Paseo needs
+for tool rendering, background-task matching, and resume configuration. State snapshot reads and
+stream handshakes use a single bounded 90-second deadline (still preempted by tighter caller
+signals) so cold loads of large SQLite histories do not trip the 30-second unary RPC timer. Fork
+boundaries are inclusive native steps; a fork adds its own provenance step.
 
 Fork and rewind reserve the native conversation ID before calling `StartCascade`.
 The last parent reference identifies the copied source trajectory and inclusive step.
