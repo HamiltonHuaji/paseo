@@ -602,3 +602,104 @@ it("continues a scroll across appends and lifecycle collapse without losing sour
   expect(last.endSeq).toBe(7);
   expect(last.hasNewer).toBe(false);
 });
+
+describe("PagedAgentHistory", () => {
+  it("bounds whole-turn chasing, reuses warm readers across fetches, and cancels aborted reads", async () => {
+    const { PagedAgentHistory } = await import("./paged-agent-history.js");
+    const { wholeTurnPageCap } = await import("./timeline-projection.js");
+    const store = new InMemoryAgentTimelineStore();
+    const totalPages = 20;
+    const pageSize = 50;
+    let openCalls = 0;
+    let closeCalls = 0;
+    let readCalls = 0;
+
+    const history = new PagedAgentHistory(
+      "agent-giant",
+      store,
+      async () => {
+        openCalls += 1;
+        return {
+          readBefore: async (cursor) => {
+            readCalls += 1;
+            const pageIndex = cursor ? Number(cursor) : totalPages - 1;
+            const start = pageIndex * pageSize;
+            const entries = Array.from({ length: pageSize }, (_, offset) => {
+              const index = start + offset;
+              return {
+                turnId: "giant-turn",
+                item:
+                  index === 0
+                    ? { type: "user_message" as const, text: "start", messageId: "u-0" }
+                    : {
+                        type: "assistant_message" as const,
+                        text: `step-${index}`,
+                        messageId: `a-${index}`,
+                      },
+              };
+            });
+            return {
+              entries,
+              nextCursor: pageIndex > 0 ? String(pageIndex - 1) : null,
+            };
+          },
+          close: async () => {
+            closeCalls += 1;
+          },
+        };
+      },
+      "2026-01-01T00:00:00.000Z",
+      { idleReaderTimeoutMs: 60_000 },
+    );
+
+    try {
+      const cap = wholeTurnPageCap(40);
+      const tail = await history.fetch({ direction: "tail", limit: 40, wholeTurns: true });
+      expect(tail.rows).toHaveLength(cap);
+      expect(tail.hasOlder).toBe(true);
+      expect(openCalls).toBe(1);
+      expect(closeCalls).toBe(0);
+      // Stopped at cap (8 pages of 50 = 400) rather than chasing all 20 pages.
+      expect(readCalls).toBeLessThanOrEqual(cap / pageSize + 1);
+
+      // Reconnecting/re-fetching tail hits the cached rows without extra RPCs or reader reopen.
+      const readsAfterTail = readCalls;
+      const tailAgain = await history.fetch({ direction: "tail", limit: 40, wholeTurns: true });
+      expect(tailAgain.rows).toHaveLength(cap);
+      expect(readCalls).toBe(readsAfterTail);
+      expect(openCalls).toBe(1);
+
+      // Releasing the reader keeps the cached epoch/rows intact and reopens cleanly on scroll-up.
+      await history.releaseReader();
+      expect(closeCalls).toBe(1);
+      expect(history.isCurrent()).toBe(true);
+      const older = await history.fetch({
+        direction: "before",
+        cursor: { epoch: tail.epoch, seq: tail.startSeq! },
+        limit: 40,
+        wholeTurns: true,
+      });
+      expect(openCalls).toBe(2);
+      expect(older.rows).toHaveLength(cap);
+      expect(older.startSeq).toBeLessThan(tail.startSeq!);
+
+      // An already-aborted signal fails immediately without touching the provider reader.
+      const readsBeforeAbort = readCalls;
+      const controller = new AbortController();
+      controller.abort(new Error("client disconnected"));
+      await expect(
+        history.fetch(
+          {
+            direction: "before",
+            cursor: { epoch: older.epoch, seq: older.startSeq! },
+            limit: 40,
+          },
+          controller.signal,
+        ),
+      ).rejects.toThrow("client disconnected");
+      expect(readCalls).toBe(readsBeforeAbort);
+    } finally {
+      await history.close();
+    }
+  });
+});

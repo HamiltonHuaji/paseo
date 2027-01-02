@@ -5,6 +5,7 @@ import type { AgentTimelineRow } from "./agent-manager.js";
 import {
   projectTimelineRows,
   selectTimelineWindowByProjectedLimit,
+  wholeTurnPageCap,
 } from "./timeline-projection.js";
 
 describe("projectTimelineRows", () => {
@@ -926,5 +927,70 @@ describe("selectProjectedTimelinePage", () => {
 
     expect(page.entries.some((entry) => entry.item.type === "tool_call")).toBe(true);
     expect(page.endSeq).toBe(501);
+  });
+
+  test("caps whole-turn tail and before pages on huge single turns while keeping limit 0 unbounded", () => {
+    const rows: AgentTimelineRow[] = [
+      {
+        seq: 1,
+        timestamp: new Date(1000).toISOString(),
+        turnId: "giant",
+        item: { type: "user_message", text: "huge turn", messageId: "u-1" },
+      },
+      ...Array.from({ length: 999 }, (_, index) => ({
+        seq: index + 2,
+        timestamp: new Date(1001 + index).toISOString(),
+        turnId: "giant",
+        item: {
+          type: "assistant_message" as const,
+          text: `step ${index + 2}`,
+          messageId: `a-${index + 2}`,
+        },
+      })),
+    ];
+
+    const cap = wholeTurnPageCap(40);
+    const tail = selectProjectedTimelinePage({
+      rows,
+      direction: "tail",
+      limit: 40,
+      wholeTurns: true,
+    });
+    expect(tail.entries).toHaveLength(cap);
+    expect(tail.startSeq).toBe(1000 - cap + 1);
+    expect(tail.endSeq).toBe(1000);
+    expect(tail.hasOlder).toBe(true);
+
+    const prev1 = selectProjectedTimelinePage({
+      rows,
+      direction: "before",
+      cursorSeq: tail.startSeq!,
+      limit: 40,
+      wholeTurns: true,
+    });
+    expect(prev1.entries).toHaveLength(cap);
+    expect(prev1.startSeq).toBe(tail.startSeq! - cap);
+    expect(prev1.endSeq).toBe(tail.startSeq! - 1);
+    expect(prev1.hasOlder).toBe(true);
+
+    const prev2 = selectProjectedTimelinePage({
+      rows,
+      direction: "before",
+      cursorSeq: prev1.startSeq!,
+      limit: 40,
+      wholeTurns: true,
+    });
+    expect(prev2.startSeq).toBe(1);
+    expect(prev2.hasOlder).toBe(false);
+    expect(prev2.entries.length).toBeLessThanOrEqual(cap);
+
+    const full = selectProjectedTimelinePage({
+      rows,
+      direction: "tail",
+      limit: 0,
+      wholeTurns: true,
+    });
+    expect(full.entries).toHaveLength(1000);
+    expect(full.hasOlder).toBe(false);
   });
 });

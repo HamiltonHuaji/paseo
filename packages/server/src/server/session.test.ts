@@ -6784,3 +6784,102 @@ test("deduplicates repeated command names in list_commands_response for live age
     },
   });
 });
+
+test("provider subagent requests skip full-history hydration on paged providers and drop responses after disconnect", async () => {
+  const closedRecord: StoredAgentRecord = {
+    id: "agy-huge",
+    provider: "antigravity",
+    cwd: "/tmp/repo",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    lastStatus: "closed",
+    persistence: { provider: "antigravity", sessionId: "conv-huge" },
+  };
+  const resumeAgentFromPersistence = vi.fn();
+  const listCachedProviderSubagents = vi.fn(() => []);
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentStorage: { get: vi.fn().mockResolvedValue(closedRecord) },
+    agentManager: {
+      getAgent: vi.fn(() => null),
+      hasLoadedProviderSubagentHistory: vi.fn(() => false),
+      usesPagedHistory: vi.fn(() => true),
+      listCachedProviderSubagents,
+      getProviderSubagent: vi.fn(() => null),
+      resumeAgentFromPersistence,
+    },
+  });
+
+  await session.handleMessage({
+    type: "agent.provider_subagents.list.request",
+    requestId: "req-sub-list",
+    parentAgentId: "agy-huge",
+  });
+  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
+  expect(listCachedProviderSubagents).toHaveBeenCalledWith("agy-huge");
+  expect(findByType(messages, "agent.provider_subagents.list.response")).toMatchObject({
+    payload: {
+      requestId: "req-sub-list",
+      parentAgentId: "agy-huge",
+      subagents: [],
+      error: null,
+    },
+  });
+
+  await session.handleMessage({
+    type: "agent.provider_subagents.timeline.get.request",
+    requestId: "req-sub-tl",
+    parentAgentId: "agy-huge",
+    subagentId: "missing-child",
+  });
+  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
+  expect(findByType(messages, "agent.provider_subagents.timeline.get.response")).toMatchObject({
+    payload: {
+      requestId: "req-sub-tl",
+      parentAgentId: "agy-huge",
+      subagentId: "missing-child",
+      error: "Provider subagent not found",
+    },
+  });
+
+  // Closing the session aborts in-flight timeline reads and suppresses responses.
+  let abortedObserved = false;
+  let releaseFetch!: () => void;
+  const disconnectMessages: SessionOutboundMessage[] = [];
+  const disconnectingSession = createSessionForTest({
+    messages: disconnectMessages,
+    agentStorage: { get: vi.fn().mockResolvedValue(closedRecord) },
+    agentManager: {
+      getAgent: vi.fn(() => null),
+      fetchPersistedTimeline: vi.fn(
+        async (_record: StoredAgentRecord, _options: unknown, signal?: AbortSignal) =>
+          await new Promise((resolve) => {
+            signal?.addEventListener("abort", () => {
+              abortedObserved = true;
+              resolve(null);
+            });
+            releaseFetch = () => resolve(null);
+          }),
+      ),
+      resumeAgentFromPersistence,
+    },
+  });
+
+  const inflight = disconnectingSession.handleMessage({
+    type: "fetch_agent_timeline_request",
+    requestId: "req-aborted-tl",
+    agentId: "agy-huge",
+    direction: "tail",
+    limit: 40,
+    wholeTurns: true,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await disconnectingSession.cleanup();
+  releaseFetch?.();
+  await inflight;
+
+  expect(abortedObserved).toBe(true);
+  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
+  expect(findByType(disconnectMessages, "fetch_agent_timeline_response")).toBeUndefined();
+});

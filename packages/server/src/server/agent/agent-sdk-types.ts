@@ -782,6 +782,12 @@ export interface AgentUsageSession {
 export interface AgentSession {
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
+  /**
+   * False when `streamHistory()` never yields `provider_subagent` events.
+   * Lets `AgentManager` skip full-history scans when checking provider subagents
+   * and use paged history hydration instead of legacy full replay.
+   */
+  readonly supportsHistoryProviderSubagents?: boolean;
   /** Background naming after the first successful reply. Native writes occur only after ownership is checked. */
   watchSessionTitle?(listener: (title: string) => void): () => void;
   generateSessionTitle?(prompt: string): Promise<string | null>;

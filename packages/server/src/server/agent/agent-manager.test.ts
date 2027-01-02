@@ -18134,3 +18134,135 @@ test.each([false, true])(
     }
   },
 );
+
+test("paged-history providers without history subagents hydrate bounded tails on resume and rewind without calling streamHistory", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-paged-hydrate-"));
+  const storage = new AgentStorage(workdir, logger);
+  let streamHistoryCalls = 0;
+  let openReaderCalls = 0;
+  let closeReaderCalls = 0;
+  let readerReadCalls = 0;
+  let rewinded = false;
+
+  class PagedOnlySession extends TestAgentSession {
+    override readonly supportsHistoryProviderSubagents = false;
+    override describePersistence(): AgentPersistenceHandle {
+      return {
+        provider: "antigravity",
+        sessionId: "agy-conv-1",
+        metadata: { cwd: workdir },
+      };
+    }
+    override streamHistory(): AsyncGenerator<AgentStreamEvent> {
+      streamHistoryCalls += 1;
+      throw new Error("streamHistory must not run for paged-only hydration");
+    }
+  }
+
+  const client = new (class extends TestAgentClient {
+    override readonly provider = "antigravity" as const;
+    override async createSession(config: AgentSessionConfig) {
+      return new PagedOnlySession(config);
+    }
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ) {
+      return new PagedOnlySession({ provider: "antigravity", cwd: config?.cwd ?? workdir });
+    }
+    async openHistoryReader(): Promise<AgentHistoryReader> {
+      openReaderCalls += 1;
+      return {
+        readBefore: async (cursor) => {
+          readerReadCalls += 1;
+          const totalPages = rewinded ? 1 : 4;
+          const pageIndex = cursor ? Number(cursor) : totalPages - 1;
+          const entries = Array.from({ length: 50 }, (_, offset) => {
+            const index = pageIndex * 50 + offset;
+            return {
+              item:
+                index % 2 === 0
+                  ? { type: "user_message" as const, text: `u-${index}`, messageId: `u-${index}` }
+                  : {
+                      type: "assistant_message" as const,
+                      text: `a-${index}`,
+                      messageId: `a-${index}`,
+                    },
+            };
+          });
+          return {
+            entries,
+            nextCursor: pageIndex > 0 ? String(pageIndex - 1) : null,
+          };
+        },
+        close: async () => {
+          closeReaderCalls += 1;
+        },
+      };
+    }
+  })();
+
+  const manager = new AgentManager({
+    clients: { antigravity: client },
+    registry: storage,
+    logger,
+  });
+
+  try {
+    const created = await manager.createAgent(
+      { provider: "antigravity", cwd: workdir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await manager.closeAgent(created.id);
+    await manager.deleteAgentState(created.id);
+    const stored = (await storage.get(created.id))!;
+
+    expect(manager.usesPagedHistory(stored)).toBe(true);
+
+    // 1. Cold persisted timeline read loads only the newest page(s), never streamHistory.
+    const coldPage = await manager.fetchPersistedTimeline(stored, {
+      direction: "tail",
+      limit: 40,
+    });
+    expect(coldPage?.rows).toHaveLength(40);
+    expect(coldPage?.hasOlder).toBe(true);
+    expect(streamHistoryCalls).toBe(0);
+    expect(openReaderCalls).toBe(1);
+
+    // 2. Interactive resume + hydrate reuses the existing paged history and epoch without streamHistory.
+    await manager.resumeAgentFromPersistence(stored.persistence!, { cwd: workdir }, stored.id);
+    await manager.hydrateTimelineFromProvider(stored.id);
+    expect(streamHistoryCalls).toBe(0);
+    const liveTail = await manager.fetchPersistedTimeline(stored, {
+      direction: "tail",
+      limit: 40,
+    });
+    expect(liveTail?.epoch).toBe(coldPage?.epoch);
+
+    // 3. Closing the live session releases the borrowed reader while preserving the cached epoch.
+    await manager.closeAgent(stored.id);
+    expect(closeReaderCalls).toBe(1);
+    const afterCloseTail = await manager.fetchPersistedTimeline(stored, {
+      direction: "tail",
+      limit: 40,
+    });
+    expect(afterCloseTail?.epoch).toBe(coldPage?.epoch);
+
+    // 4. Force re-hydration (rewind) replaces the epoch via bounded paged fetch, never streamHistory.
+    rewinded = true;
+    await manager.resumeAgentFromPersistence(stored.persistence!, { cwd: workdir }, stored.id);
+    const readsBeforeForce = readerReadCalls;
+    await manager.hydrateTimelineFromProvider(stored.id, { force: true });
+    expect(streamHistoryCalls).toBe(0);
+    expect(readerReadCalls).toBe(readsBeforeForce + 1);
+    const rewoundTail = manager.fetchTimeline(stored.id, { direction: "tail", limit: 50 });
+    expect(rewoundTail.epoch).not.toBe(coldPage?.epoch);
+    expect(rewoundTail.rows).toHaveLength(50);
+  } finally {
+    await manager.prepareForShutdown();
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});

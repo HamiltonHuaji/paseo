@@ -498,6 +498,9 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     get openOptionsPatch() {
       return inner.openOptionsPatch;
     },
+    get supportsHistoryProviderSubagents() {
+      return inner.supportsHistoryProviderSubagents;
+    },
     usageSession: inner.usageSession?.bind(inner),
     run: (prompt, options) => inner.run(prompt, options),
     startTurn: (prompt, options) => inner.startTurn(prompt, options),

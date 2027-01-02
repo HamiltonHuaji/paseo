@@ -88,7 +88,12 @@ import {
   resolveStoredAgentUpdatedAt,
   toAgentPersistenceHandle,
 } from "./persistence-hooks.js";
-import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent/agent-loading.js";
+import {
+  AgentNotFoundError,
+  ensureAgentLoaded,
+  ensureUnarchivedAgentLoaded,
+} from "./agent/agent-loading.js";
+import type { ProviderSubagentDescriptor } from "./agent/provider-subagents/store.js";
 import {
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -9349,6 +9354,42 @@ export class Session {
     });
   }
 
+  private async resolveTimelineRequestState(
+    agentId: string,
+    options: {
+      direction: AgentTimelineFetchDirection;
+      cursor?: AgentTimelineCursor;
+      limit?: number;
+      wholeTurns?: boolean;
+    },
+    requestSignal: AbortSignal,
+  ): Promise<{
+    agentPayload: AgentSnapshotPayload;
+    timeline: AgentTimelineFetchResult;
+  } | null> {
+    const record = await this.agentStorage.get(agentId);
+    if (requestSignal.aborted) return null;
+    const persisted =
+      record && (await this.agentManager.fetchPersistedTimeline(record, options, requestSignal));
+    if (requestSignal.aborted) return null;
+    const snapshot =
+      this.agentManager.getAgent(agentId) ??
+      (persisted
+        ? null
+        : await ensureAgentLoaded(agentId, {
+            agentManager: this.agentManager,
+            agentStorage: this.agentStorage,
+            purpose: "history",
+            logger: this.sessionLogger,
+          }));
+    if (requestSignal.aborted) return null;
+    const agentPayload = snapshot
+      ? await this.buildAgentPayload(snapshot)
+      : this.buildStoredAgentPayload(record!);
+    const timeline = persisted ?? this.agentManager.fetchTimeline(agentId, options);
+    return { agentPayload, timeline };
+  }
+
   private async handleFetchAgentTimelineRequest(
     msg: Extract<SessionInboundMessage, { type: "fetch_agent_timeline_request" }>,
     source?: object,
@@ -9362,31 +9403,14 @@ export class Session {
         }
       : undefined;
 
+    const requestSignal = this.delivery.requestSignal;
+    if (requestSignal.aborted) return;
+
     try {
       const options = { direction, cursor, limit: msg.limit, wholeTurns: msg.wholeTurns };
-      const record = await this.agentStorage.get(msg.agentId);
-      const persisted =
-        record &&
-        (await this.agentManager.fetchPersistedTimeline(
-          record,
-          options,
-          this.delivery.requestSignal,
-        ));
-      const snapshot =
-        this.agentManager.getAgent(msg.agentId) ??
-        (persisted
-          ? null
-          : await ensureAgentLoaded(msg.agentId, {
-              agentManager: this.agentManager,
-              agentStorage: this.agentStorage,
-              purpose: "history",
-              logger: this.sessionLogger,
-            }));
-      const agentPayload = snapshot
-        ? await this.buildAgentPayload(snapshot)
-        : this.buildStoredAgentPayload(record!);
-      const fetchedControlTimeline =
-        persisted ?? this.agentManager.fetchTimeline(msg.agentId, options);
+      const resolved = await this.resolveTimelineRequestState(msg.agentId, options, requestSignal);
+      if (!resolved || requestSignal.aborted) return;
+      const { agentPayload, timeline: fetchedControlTimeline } = resolved;
       const selectedTimeline = {
         timeline: fetchedControlTimeline,
         entries: fetchedControlTimeline.rows,
@@ -9406,6 +9430,9 @@ export class Session {
       const entries = selectedTimeline.entries.filter((entry) =>
         this.supportsTimelineItem(entry.item, source),
       );
+      const supportsReasoningMergeEnum = source
+        ? this.supportsForSource(CLIENT_CAPS.reasoningMergeEnum, source)
+        : this.supports(CLIENT_CAPS.reasoningMergeEnum);
 
       await this.emitForSource(
         {
@@ -9436,11 +9463,7 @@ export class Session {
                 sourceSeqRanges: entry.sourceSeqRanges,
                 turnMetrics: entry.turnMetrics,
                 turnId: undefined as string | undefined,
-                collapsed: (
-                  source
-                    ? this.supportsForSource(CLIENT_CAPS.reasoningMergeEnum, source)
-                    : this.supports(CLIENT_CAPS.reasoningMergeEnum)
-                )
+                collapsed: supportsReasoningMergeEnum
                   ? entry.collapsed
                   : entry.collapsed.filter((value) => value !== "reasoning_merge"),
               };
@@ -9453,6 +9476,13 @@ export class Session {
         source,
       );
     } catch (error) {
+      if (requestSignal.aborted) {
+        this.sessionLogger.debug(
+          { err: error, agentId: msg.agentId },
+          "Aborted fetch_agent_timeline_request after client disconnect",
+        );
+        return;
+      }
       this.sessionLogger.error(
         { err: error, agentId: msg.agentId },
         "Failed to handle fetch_agent_timeline_request",
@@ -9512,6 +9542,7 @@ export class Session {
         this.delivery.requestSignal,
       ));
     if (persisted) return { rows: persisted.rows, epoch: persisted.epoch };
+    this.delivery.requestSignal.throwIfAborted();
     await ensureAgentLoaded(agentId, {
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
@@ -9620,23 +9651,53 @@ export class Session {
   private async handleProviderSubagentListRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.provider_subagents.list.request" }>,
   ): Promise<void> {
+    const requestSignal = this.delivery.requestSignal;
+    if (requestSignal.aborted) return;
     try {
-      await ensureUnarchivedAgentLoaded(msg.parentAgentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        purpose: "history",
-        logger: this.sessionLogger,
-      });
+      let subagents: ProviderSubagentDescriptor[];
+      const live = this.agentManager.getAgent(msg.parentAgentId);
+      if (live) {
+        subagents = this.agentManager.listProviderSubagents(msg.parentAgentId);
+      } else {
+        const record = await this.agentStorage.get(msg.parentAgentId);
+        if (requestSignal.aborted) return;
+        if (!record || record.internal) {
+          throw new AgentNotFoundError(msg.parentAgentId);
+        }
+        if (record.archivedAt) {
+          throw new Error(`Agent is archived: ${msg.parentAgentId}`);
+        }
+        if (this.agentManager.hasLoadedProviderSubagentHistory(msg.parentAgentId)) {
+          subagents = this.agentManager.listProviderSubagents(msg.parentAgentId);
+        } else if (!record.persistence) {
+          subagents = [];
+        } else if (this.agentManager.usesPagedHistory(record)) {
+          // Never force full-history replay on paged providers just to populate
+          // the subagent list UI on chat open or reconnect.
+          subagents = this.agentManager.listCachedProviderSubagents(msg.parentAgentId);
+        } else {
+          await ensureUnarchivedAgentLoaded(msg.parentAgentId, {
+            agentManager: this.agentManager,
+            agentStorage: this.agentStorage,
+            purpose: "history",
+            logger: this.sessionLogger,
+          });
+          if (requestSignal.aborted) return;
+          subagents = this.agentManager.listProviderSubagents(msg.parentAgentId);
+        }
+      }
+      if (requestSignal.aborted) return;
       this.emit({
         type: "agent.provider_subagents.list.response",
         payload: {
           requestId: msg.requestId,
           parentAgentId: msg.parentAgentId,
-          subagents: this.agentManager.listProviderSubagents(msg.parentAgentId),
+          subagents,
           error: null,
         },
       });
     } catch (error) {
+      if (requestSignal.aborted) return;
       this.emit({
         type: "agent.provider_subagents.list.response",
         payload: {
@@ -9728,19 +9789,50 @@ export class Session {
     return { agent, record };
   }
 
+  private async resolveProviderSubagentDescriptor(
+    parentAgentId: string,
+    subagentId: string,
+    requestSignal: AbortSignal,
+  ): Promise<ProviderSubagentDescriptor | null> {
+    if (this.agentManager.getAgent(parentAgentId)) {
+      return this.agentManager.getProviderSubagent(parentAgentId, subagentId);
+    }
+    const record = await this.agentStorage.get(parentAgentId);
+    if (requestSignal.aborted) return null;
+    if (!record || record.internal) {
+      throw new AgentNotFoundError(parentAgentId);
+    }
+    if (record.archivedAt) {
+      throw new Error(`Agent is archived: ${parentAgentId}`);
+    }
+    const cached = this.agentManager.getProviderSubagent(parentAgentId, subagentId);
+    if (cached || !record.persistence || this.agentManager.usesPagedHistory(record)) {
+      return cached;
+    }
+    await ensureUnarchivedAgentLoaded(parentAgentId, {
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      purpose: "history",
+      logger: this.sessionLogger,
+    });
+    if (requestSignal.aborted) return null;
+    return this.agentManager.getProviderSubagent(parentAgentId, subagentId);
+  }
+
   private async handleProviderSubagentTimelineRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.provider_subagents.timeline.get.request" }>,
     source?: object,
   ): Promise<void> {
+    const requestSignal = this.delivery.requestSignal;
+    if (requestSignal.aborted) return;
     const direction: AgentTimelineFetchDirection = msg.direction ?? (msg.cursor ? "after" : "tail");
     try {
-      await ensureUnarchivedAgentLoaded(msg.parentAgentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        purpose: "history",
-        logger: this.sessionLogger,
-      });
-      const descriptor = this.agentManager.getProviderSubagent(msg.parentAgentId, msg.subagentId);
+      const descriptor = await this.resolveProviderSubagentDescriptor(
+        msg.parentAgentId,
+        msg.subagentId,
+        requestSignal,
+      );
+      if (requestSignal.aborted) return;
       if (!descriptor) {
         throw new Error("Provider subagent not found");
       }
@@ -9758,6 +9850,7 @@ export class Session {
         },
       );
       const rows = timeline.rows.filter((row) => this.supportsTimelineItem(row.item, source));
+      if (requestSignal.aborted) return;
       await this.emitForSource(
         {
           type: "agent.provider_subagents.timeline.get.response",
@@ -9804,6 +9897,7 @@ export class Session {
         source,
       );
     } catch (error) {
+      if (requestSignal.aborted) return;
       await this.emitForSource(
         {
           type: "agent.provider_subagents.timeline.get.response",

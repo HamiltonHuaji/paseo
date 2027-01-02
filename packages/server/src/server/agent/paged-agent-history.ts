@@ -1,3 +1,4 @@
+import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import type { AgentHistoryReader } from "./agent-sdk-types.js";
 import type { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
 import type {
@@ -7,14 +8,20 @@ import type {
 } from "./agent-timeline-store-types.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
 import { projectAgentMessages } from "./agent-messages/index.js";
+import { wholeTurnPageCap } from "./timeline-projection.js";
 
 // Positions belong to an epoch, not to the provider's total item count. Leave
 // space on both sides so loading older pages never renumbers a visible anchor.
 const HISTORY_ORIGIN = 2 ** 48;
+export const DEFAULT_IDLE_HISTORY_READER_TIMEOUT_MS = 60_000;
 
 interface PendingHistoryPage {
   controller: AbortController;
   promise: Promise<void>;
+}
+
+export interface PagedAgentHistoryOptions {
+  idleReaderTimeoutMs?: number;
 }
 
 export class PagedAgentHistory {
@@ -31,6 +38,7 @@ export class PagedAgentHistory {
   private pendingRows: AgentTimelineRow[][] = [];
   private pendingRowCount = 0;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly idleReaderTimeoutMs: number;
   readonly epoch: string;
 
   constructor(
@@ -38,7 +46,10 @@ export class PagedAgentHistory {
     private readonly store: InMemoryAgentTimelineStore,
     private readonly open: (signal: AbortSignal) => Promise<AgentHistoryReader>,
     private readonly timestamp: string,
+    options?: PagedAgentHistoryOptions,
   ) {
+    this.idleReaderTimeoutMs =
+      options?.idleReaderTimeoutMs ?? DEFAULT_IDLE_HISTORY_READER_TIMEOUT_MS;
     store.initialize(agentId, { nextSeq: HISTORY_ORIGIN });
     this.epoch = store.getEpoch(agentId);
   }
@@ -47,12 +58,30 @@ export class PagedAgentHistory {
     return this.store.has(this.agentId) && this.store.getEpoch(this.agentId) === this.epoch;
   }
 
+  get hasLoadedPages(): boolean {
+    return this.initialized;
+  }
+
+  get retainedRowCount(): number {
+    if (!this.isCurrent()) return this.pendingRowCount;
+    return this.store.getRows(this.agentId).length + this.pendingRowCount;
+  }
+
   get closedForReads(): boolean {
     return this.closed;
   }
 
   get idle(): boolean {
     return this.waiters === 0 && !this.pending && !this.retiringReader;
+  }
+
+  /**
+   * Releases the underlying provider reader while keeping the cached timeline epoch
+   * and rows intact (for example when an owning writer session closes).
+   */
+  async releaseReader(): Promise<void> {
+    clearTimeout(this.idleTimer);
+    await this.closeReader();
   }
 
   async fetch(
@@ -74,7 +103,7 @@ export class PagedAgentHistory {
         } else if (!this.closed) {
           this.idleTimer = setTimeout(() => {
             void this.closeReader();
-          }, 5_000);
+          }, this.idleReaderTimeoutMs);
           this.idleTimer.unref();
         }
       }
@@ -95,16 +124,16 @@ export class PagedAgentHistory {
         page = this.store.fetch(this.agentId, options);
         revision = currentRevision;
       }
-      const { all, limit, needsOlder, needsCursorHistory } = this.getPageProgress(options, page);
-      // Native turn pages can contain very few visible rows. Reproject the
-      // committed cache only once enough new rows could fill this request,
-      // including one older row to resolve a merge across its boundary.
-      const pendingCouldFillPage = needsCursorHistory
-        ? options.cursor !== undefined && this.minSeq <= options.cursor.seq
-        : this.pendingRowCount >= Math.max(1, limit - page.rows.length + 1);
+      const { all, limit, wholeTurnCap, needsOlder, needsCursorHistory } = this.getPageProgress(
+        options,
+        page,
+      );
       if (
         this.pendingRows.length &&
-        (this.complete || (!all && needsOlder && pendingCouldFillPage))
+        (this.complete ||
+          (!all &&
+            needsOlder &&
+            this.pendingCouldFillPage(options, page, limit, wholeTurnCap, needsCursorHistory)))
       ) {
         this.commit();
         continue;
@@ -112,6 +141,47 @@ export class PagedAgentHistory {
       if (!needsOlder) return { ...page, hasOlder: page.hasOlder || !this.complete };
       await this.waitForPage(signal);
     }
+  }
+
+  private pendingCouldFillPage(
+    options: AgentTimelineFetchOptions,
+    page: AgentTimelineFetchResult,
+    limit: number,
+    wholeTurnCap: number | null,
+    needsCursorHistory: boolean,
+  ): boolean {
+    // Native turn pages can contain very few visible rows, while a single huge turn
+    // can span many pages. Reproject only once enough rows have accumulated to fill
+    // the target, reach a turn boundary, or hit the bounded whole-turn cap.
+    if (needsCursorHistory) {
+      return options.cursor !== undefined && this.minSeq <= options.cursor.seq;
+    }
+    if (page.rows.length < limit) {
+      return this.pendingRowCount >= Math.max(1, limit - page.rows.length + 1);
+    }
+    if (wholeTurnCap !== null) {
+      return (
+        page.rows.length + this.pendingRowCount >= wholeTurnCap ||
+        this.pendingHasTurnBoundary(page.rows[0]?.turnId)
+      );
+    }
+    return this.pendingRowCount >= 1;
+  }
+
+  private pendingHasTurnBoundary(oldestCommittedTurnId: string | undefined): boolean {
+    for (const batch of this.pendingRows) {
+      for (const row of batch) {
+        if (isTimelineTurnTrigger(row.item)) return true;
+        if (
+          oldestCommittedTurnId !== undefined &&
+          row.turnId !== undefined &&
+          row.turnId !== oldestCommittedTurnId
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private getPageProgress(options: AgentTimelineFetchOptions, page: AgentTimelineFetchResult) {
@@ -123,11 +193,14 @@ export class PagedAgentHistory {
       !page.staleCursor &&
       (!options.cursor || options.cursor.seq < committedMinSeq);
     const selectsTail = options.direction !== "after" || page.staleCursor;
-    const touchesOldestRow = page.rows.length < limit || page.startSeq === committedMinSeq;
+    const wholeTurnCap = options.wholeTurns && !all ? wholeTurnPageCap(limit) : null;
+    const canExtendWholeTurn = wholeTurnCap === null ? true : page.rows.length < wholeTurnCap;
+    const touchesOldestRow =
+      page.rows.length < limit || (page.startSeq === committedMinSeq && canExtendWholeTurn);
     const needsOlder =
       !this.initialized ||
       (!this.complete && (all || needsCursorHistory || (selectsTail && touchesOldestRow)));
-    return { all, limit, needsOlder, needsCursorHistory };
+    return { all, limit, wholeTurnCap, needsOlder, needsCursorHistory };
   }
 
   private async waitForPage(signal?: AbortSignal): Promise<void> {
@@ -213,11 +286,12 @@ export class PagedAgentHistory {
   private commit(): void {
     if (!this.pendingRows.length) return;
     this.assertReadable();
-    const current = this.store.fetch(this.agentId, { limit: 0 });
+    const nextSeq = this.store.getHead(this.agentId).seq + 1;
+    const currentRows = this.store.getRows(this.agentId);
     this.store.initialize(this.agentId, {
       epoch: this.epoch,
-      nextSeq: current.window.nextSeq,
-      rows: [...this.pendingRows.flat(), ...current.rows],
+      nextSeq,
+      rows: [...this.pendingRows.flat(), ...currentRows],
     });
     this.pendingRows = [];
     this.pendingRowCount = 0;

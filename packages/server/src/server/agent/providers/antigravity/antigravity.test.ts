@@ -983,6 +983,60 @@ describe("native Antigravity history", () => {
     runtime.steps[80] = user("Replaced");
     await expect(reader.readBefore(first.nextCursor!)).rejects.toThrow("Native history changed");
   });
+  it("streams history forward page by page without buffering the entire trajectory", async () => {
+    const runtime = await fixture(
+      Array.from({ length: 130 }, (_, index) =>
+        index % 2 ? assistant(`msg-${index}`) : user(`msg-${index}`),
+      ),
+    );
+    const { session } = await sessionFor(runtime);
+    expect(session.supportsHistoryProviderSubagents).toBe(false);
+    runtime.calls.length = 0;
+
+    // Stopping after the first yielded event must only fetch the first forward page.
+    let firstItem: string | undefined;
+    for await (const event of session.streamHistory()) {
+      if (event.type === "timeline" && event.item.type === "user_message") {
+        firstItem = event.item.text;
+        break;
+      }
+    }
+    const pagedCalls = () =>
+      runtime.calls.filter(
+        ({ body }) =>
+          (body.initialStepsPageBounds as { endIndexExclusive?: number } | undefined)
+            ?.endIndexExclusive !== undefined,
+      );
+    expect(firstItem).toBe("msg-0");
+    expect(pagedCalls()).toHaveLength(1);
+    expect(pagedCalls()[0]?.body).toMatchObject({
+      initialStepsPageBounds: { startIndex: 0, endIndexExclusive: 50 },
+      initialGeneratorMetadatasPageBounds: EMPTY_METADATA_PAGE_BOUNDS,
+      initialExecutorMetadatasPageBounds: EMPTY_METADATA_PAGE_BOUNDS,
+    });
+
+    // Full forward replay yields all 130 steps in chronological order.
+    runtime.calls.length = 0;
+    const texts: string[] = [];
+    for await (const event of session.streamHistory()) {
+      if (
+        event.type === "timeline" &&
+        (event.item.type === "user_message" || event.item.type === "assistant_message")
+      ) {
+        texts.push(event.item.text);
+      }
+    }
+    expect(texts).toHaveLength(130);
+    expect(texts[0]).toBe("msg-0");
+    expect(texts[129]).toBe("msg-129");
+    expect(pagedCalls()).toHaveLength(3);
+    for (const { body } of pagedCalls()) {
+      expect(body).toMatchObject({
+        initialGeneratorMetadatasPageBounds: EMPTY_METADATA_PAGE_BOUNDS,
+        initialExecutorMetadatasPageBounds: EMPTY_METADATA_PAGE_BOUNDS,
+      });
+    }
+  });
   it("forks an earlier complete tool boundary while the source is running", async () => {
     const tool: NativeStep = {
       type: "CORTEX_STEP_TYPE_RUN_COMMAND",

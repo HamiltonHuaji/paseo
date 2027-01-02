@@ -33,7 +33,6 @@ import {
   paseoPermissionGrants,
 } from "./configuration.js";
 import {
-  AntigravityHistoryReader,
   HISTORY_PAGE_SIZE,
   indexedSteps,
   messageId,
@@ -92,6 +91,7 @@ export class AntigravitySession implements AgentSession {
   readonly provider = "antigravity";
   readonly capabilities = CAPABILITIES;
   readonly persistenceUpdatedOnResume = true;
+  readonly supportsHistoryProviderSubagents = false;
   private handle: AgentPersistenceHandle;
   private hub: Pick<AntigravityHub, "rpc" | "close">;
   private readonly config: AgentSessionConfig;
@@ -1043,23 +1043,39 @@ export class AntigravitySession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-    const reader = new AntigravityHistoryReader(this.hub.rpc, this.id, async () => undefined);
-    const pages = [];
-    let cursor: string | undefined;
-    do {
-      const page = await reader.readBefore(cursor);
-      pages.push(page.entries);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor);
-    for (const page of pages.toReversed())
-      for (const entry of page)
-        yield {
-          type: "timeline",
-          provider: this.provider,
-          item: entry.item,
-          timestamp: entry.timestamp,
-          turnId: entry.turnId,
-        };
+    let start = 0;
+    let trajectoryId: string | undefined;
+    let totalLength: number | undefined;
+    while (totalLength === undefined || start < totalLength) {
+      const end = start + HISTORY_PAGE_SIZE;
+      const state = await readState(this.hub.rpc, this.id, {
+        startIndex: start,
+        endIndexExclusive: end,
+      });
+      if (trajectoryId !== undefined && state.trajectoryId !== trajectoryId) {
+        throw new Error("Native history changed; reopen it before paging");
+      }
+      trajectoryId = state.trajectoryId;
+      totalLength = state.mainTrajectoryUpdate?.stepsUpdate?.totalLength ?? 0;
+      const page = indexedSteps(state);
+      if (page.length === 0) break;
+      for (const { index, step } of page) {
+        const turn = state.turnsUpdate?.turns.findLast(
+          (candidate) => candidate.startStepIndex <= index,
+        );
+        const turnId = turn ? this.id + ":" + turn.index : undefined;
+        for (const item of stepItems(state, index, step)) {
+          yield {
+            type: "timeline",
+            provider: this.provider,
+            item,
+            timestamp: step.metadata?.createdAt,
+            turnId,
+          };
+        }
+      }
+      start = Math.max(end, page.at(-1)!.index + 1);
+    }
   }
   async getRuntimeInfo() {
     return {

@@ -1700,6 +1700,9 @@ export class AgentManager {
   // Provider replay can rebuild history pages but cannot rebuild rows appended by daemon plugins.
   private readonly historiesWithLocalRows = new WeakSet<PagedAgentHistory>();
   private readonly unpagedHistoryProviders = new Set<AgentProvider>();
+  private static readonly MAX_IDLE_PAGED_HISTORIES = 8;
+  private static readonly MAX_IDLE_PAGED_HISTORY_ROWS = 20_000;
+  private static readonly DEFAULT_PAGED_HYDRATION_TAIL_LIMIT = 50;
 
   private pinAgentRegistration(id: string): () => void {
     this.registeringAgentIds.set(id, (this.registeringAgentIds.get(id) ?? 0) + 1);
@@ -1725,17 +1728,101 @@ export class AgentManager {
   }
 
   private async trimPagedHistories(): Promise<void> {
+    let retainedRows = 0;
+    for (const history of this.pagedHistories.values()) {
+      retainedRows += history.retainedRowCount;
+    }
     for (const [id, history] of this.pagedHistories) {
-      if (this.pagedHistories.size < 8) break;
+      if (
+        this.pagedHistories.size < AgentManager.MAX_IDLE_PAGED_HISTORIES &&
+        retainedRows <= AgentManager.MAX_IDLE_PAGED_HISTORY_ROWS
+      ) {
+        break;
+      }
       if (!history.idle || this.agents.has(id) || this.registeringAgentIds.has(id)) continue;
       if (history.isCurrent() && this.historiesWithLocalRows.has(history)) continue;
+      const rows = history.retainedRowCount;
       try {
         await this.retirePagedHistory(id, history);
+        retainedRows = Math.max(0, retainedRows - rows);
       } catch (error) {
         this.logger.warn({ err: error, agentId: id }, "Failed to retire history reader");
         continue;
       }
     }
+  }
+
+  usesPagedHistory(record: Pick<StoredAgentRecord, "provider" | "persistence">): boolean {
+    const handle = toAgentPersistenceHandle(this.getRegisteredProviderIds(), record.persistence);
+    if (!handle) return false;
+    const client = this.clients.get(handle.provider);
+    return Boolean(client?.openHistoryReader && !this.unpagedHistoryProviders.has(handle.provider));
+  }
+
+  hasLoadedProviderSubagentHistory(parentAgentId: string): boolean {
+    return this.providerSubagents.hasLoadedPublicHistory(parentAgentId);
+  }
+
+  listCachedProviderSubagents(parentAgentId: string): ProviderSubagentDescriptor[] {
+    return this.providerSubagents.list(parentAgentId);
+  }
+
+  private createPagedHistoryForAgent(params: {
+    agentId: string;
+    handle: AgentPersistenceHandle;
+    config: AgentSessionConfig;
+    workspaceId?: string | null;
+    createdAt: string;
+  }): PagedAgentHistory {
+    const { agentId, handle, config, workspaceId, createdAt } = params;
+    const client = this.requireClient(handle.provider);
+    const open = async (readerSignal: AbortSignal) => {
+      const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
+        config,
+        agentId,
+        { purpose: "history" },
+      );
+      const context = await this.buildLaunchContext(
+        agentId,
+        client,
+        storedConfig.cwd,
+        paseoToolPolicy,
+        undefined,
+        {
+          reason: "resume",
+          purpose: "history",
+          workspaceId: workspaceId ?? null,
+        },
+      );
+      readerSignal.throwIfAborted();
+      return client.openHistoryReader!(
+        handle,
+        this.resolveProviderLaunchConfig(launchConfig, context),
+        context,
+        readerSignal,
+      );
+    };
+    const history = new PagedAgentHistory(agentId, this.timelineStore, open, createdAt);
+    this.pagedHistories.set(agentId, history);
+    return history;
+  }
+
+  private canUsePagedHistoryHydration(agent: ActiveManagedAgent, force = false): boolean {
+    if (agent.session.supportsHistoryProviderSubagents !== false) return false;
+    if (force && this.durableTimelineStore) return false;
+    const handle = agent.persistence;
+    if (!handle) return false;
+    const client = this.clients.get(handle.provider);
+    return Boolean(client?.openHistoryReader && !this.unpagedHistoryProviders.has(handle.provider));
+  }
+
+  private async getActivePagedHistory(agentId: string): Promise<PagedAgentHistory | undefined> {
+    const history = this.pagedHistories.get(agentId);
+    if (history && (!history.isCurrent() || history.closedForReads)) {
+      await this.retirePagedHistory(agentId, history);
+      return this.pagedHistories.get(agentId);
+    }
+    return history;
   }
 
   async fetchPersistedTimeline(
@@ -1748,15 +1835,10 @@ export class AgentManager {
     if (!handle) return null;
     const client = this.requireClient(handle.provider);
     if (!client.openHistoryReader || this.unpagedHistoryProviders.has(handle.provider)) return null;
-    let history = this.pagedHistories.get(record.id);
-    if (history && (!history.isCurrent() || history.closedForReads)) {
-      await this.retirePagedHistory(record.id, history);
-      history = this.pagedHistories.get(record.id);
-    }
-    if (!history && this.timelineStore.has(record.id))
-      return this.timelineStore.fetch(record.id, options);
-    if (!history && this.agents.has(record.id)) return null;
+    let history = await this.getActivePagedHistory(record.id);
     if (!history) {
+      if (this.timelineStore.has(record.id)) return this.timelineStore.fetch(record.id, options);
+      if (this.agents.has(record.id)) return null;
       await this.trimPagedHistories();
       this.assertAcceptingAgentRegistrations();
       signal?.throwIfAborted();
@@ -1766,39 +1848,18 @@ export class AgentManager {
       if (!history && this.agents.has(record.id)) return null;
     }
     if (!history) {
-      const open = async (readerSignal: AbortSignal) => {
-        const config = {
-          ...handle.metadata,
-          ...buildConfigOverrides(record),
-          provider: handle.provider,
-        } as AgentSessionConfig;
-        const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
-          config,
-          record.id,
-          { purpose: "history" },
-        );
-        const context = await this.buildLaunchContext(
-          record.id,
-          client,
-          storedConfig.cwd,
-          paseoToolPolicy,
-          undefined,
-          {
-            reason: "resume",
-            purpose: "history",
-            workspaceId: record.workspaceId ?? null,
-          },
-        );
-        readerSignal.throwIfAborted();
-        return client.openHistoryReader!(
-          handle,
-          this.resolveProviderLaunchConfig(launchConfig, context),
-          context,
-          readerSignal,
-        );
-      };
-      history = new PagedAgentHistory(record.id, this.timelineStore, open, record.createdAt);
-      this.pagedHistories.set(record.id, history);
+      const config = {
+        ...handle.metadata,
+        ...buildConfigOverrides(record),
+        provider: handle.provider,
+      } as AgentSessionConfig;
+      history = this.createPagedHistoryForAgent({
+        agentId: record.id,
+        handle,
+        config,
+        workspaceId: record.workspaceId ?? null,
+        createdAt: record.createdAt,
+      });
     }
     // Move the accessed reader to the end of the idle eviction order.
     this.pagedHistories.delete(record.id);
@@ -2444,6 +2505,8 @@ export class AgentManager {
         agentId,
         now,
         options: historyOptions,
+        config,
+        session,
       });
       const reader = this.buildManagedAgentForRegister({
         resolvedAgentId: agentId,
@@ -3010,6 +3073,12 @@ export class AgentManager {
     // native writer, so publishing a resumable closed snapshot would orphan it.
     await agent.session.close();
     await this.drainSessionEvents(agentId);
+    const pagedHistory = this.pagedHistories.get(agentId);
+    if (pagedHistory?.isCurrent()) {
+      await pagedHistory.releaseReader().catch((error: unknown) => {
+        this.logger.warn({ err: error, agentId }, "Failed to release paged history reader");
+      });
+    }
     this.cancelRunningProviderSubagents(agentId);
     // close() drops the session's subscribers before the provider could report an empty list.
     this.clearProviderBackgroundWork(agentId);
@@ -5733,6 +5802,8 @@ export class AgentManager {
         agentId: resolvedAgentId,
         now,
         options,
+        config,
+        session,
       });
 
       const managed = this.buildManagedAgentForRegister({
@@ -5869,9 +5940,77 @@ export class AgentManager {
     return new Error(`Provider '${config.provider}' does not support MCP servers${source}`);
   }
 
+  private canInitializePagedHistoryForRegister(
+    agentId: string,
+    timelineSeed: unknown,
+    session?: AgentSession,
+    config?: AgentSessionConfig,
+    persistence?: AgentPersistenceHandle,
+  ): persistence is AgentPersistenceHandle {
+    if (timelineSeed || this.timelineStore.has(agentId)) return false;
+    if (session?.supportsHistoryProviderSubagents !== false || !config || !persistence) {
+      return false;
+    }
+    return (
+      Boolean(this.clients.get(persistence.provider)?.openHistoryReader) &&
+      !this.unpagedHistoryProviders.has(persistence.provider)
+    );
+  }
+
+  private async resetTimelineIfRewindPending(
+    agentId: string,
+    persistence?: AgentPersistenceHandle,
+  ): Promise<void> {
+    if (!persistence?.metadata?.rewindPending) return;
+    const existing = this.pagedHistories.get(agentId);
+    if (existing) await this.retirePagedHistory(agentId, existing);
+    await this.deleteCommittedTimeline(agentId);
+    this.timelineStore.delete(agentId);
+  }
+
+  private async seedOrCreateTimelineForRegister(params: {
+    agentId: string;
+    now: Date;
+    hasTimeline: boolean;
+    timelineSeed: Parameters<InMemoryAgentTimelineStore["initialize"]>[1] | null;
+    session?: AgentSession;
+    config?: AgentSessionConfig;
+    persistence?: AgentPersistenceHandle;
+    workspaceId?: string;
+    createdAt?: Date;
+  }): Promise<void> {
+    const {
+      agentId,
+      now,
+      hasTimeline,
+      timelineSeed,
+      session,
+      config,
+      persistence,
+      workspaceId,
+      createdAt,
+    } = params;
+    if (
+      this.canInitializePagedHistoryForRegister(agentId, timelineSeed, session, config, persistence)
+    ) {
+      await this.trimPagedHistories();
+      this.createPagedHistoryForAgent({
+        agentId,
+        handle: persistence,
+        config: config!,
+        workspaceId: workspaceId ?? null,
+        createdAt: (createdAt ?? now).toISOString(),
+      });
+    } else if (timelineSeed || !hasTimeline) {
+      this.timelineStore.initialize(agentId, timelineSeed ?? { timestamp: now.toISOString() });
+    }
+  }
+
   private async initializeAgentTimelineForRegister(params: {
     agentId: string;
     now: Date;
+    config?: AgentSessionConfig;
+    session?: AgentSession;
     options:
       | {
           timeline?: AgentTimelineItem[];
@@ -5880,31 +6019,35 @@ export class AgentManager {
           persistence?: AgentPersistenceHandle;
           createdAt?: Date;
           updatedAt?: Date;
+          workspaceId?: string;
         }
       | undefined;
   }): Promise<{ durableTimelineHasRows: boolean }> {
-    const { agentId, now, options } = params;
+    const { agentId, now, config, session, options } = params;
     await this.waitForRetiringHistory(agentId);
-    if (options?.persistence?.metadata?.rewindPending) {
-      await this.deleteCommittedTimeline(agentId);
-      this.timelineStore.delete(agentId);
-    }
+    await this.resetTimelineIfRewindPending(agentId, options?.persistence);
     // An empty store left by a failed first replay is not evidence of loaded history.
-    const timelineAlreadyPrimed =
-      this.timelineStore.has(agentId) && this.timelineStore.getRows(agentId).length > 0;
+    const hasTimeline = this.timelineStore.has(agentId);
+    const timelineAlreadyPrimed = hasTimeline && this.timelineStore.getRows(agentId).length > 0;
     const explicitTimelineSeed = buildExplicitTimelineSeedForRegister(now, options);
-    const shouldSeedFromDurable =
-      !explicitTimelineSeed && !this.timelineStore.has(agentId) && this.durableTimelineStore;
-    const durableTimelineSeed = shouldSeedFromDurable
-      ? await this.loadCommittedTimelineSeed(agentId, now)
-      : null;
+    const durableTimelineSeed =
+      !explicitTimelineSeed && !hasTimeline && this.durableTimelineStore
+        ? await this.loadCommittedTimelineSeed(agentId, now)
+        : null;
     const durableTimelineHasRows =
       timelineAlreadyPrimed ||
       (durableTimelineSeed != null && (durableTimelineSeed.nextSeq ?? 1) > 1);
-    const timelineSeed = explicitTimelineSeed ?? durableTimelineSeed;
-    if (timelineSeed || !this.timelineStore.has(agentId)) {
-      this.timelineStore.initialize(agentId, timelineSeed ?? { timestamp: now.toISOString() });
-    }
+    await this.seedOrCreateTimelineForRegister({
+      agentId,
+      now,
+      hasTimeline,
+      timelineSeed: explicitTimelineSeed ?? durableTimelineSeed,
+      session,
+      config,
+      persistence: options?.persistence,
+      workspaceId: options?.workspaceId,
+      createdAt: options?.createdAt,
+    });
     if (options?.timelineRows?.length) {
       this.enqueueDurableTimelineBulkInsert(agentId, options.timelineRows);
     }
@@ -6331,6 +6474,12 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     options?: HydrateTimelineOptions,
   ): Promise<void> {
+    if (this.canUsePagedHistoryHydration(agent, options?.force === true)) {
+      if (await this.hydrateTimelineFromPagedHistory(agent, options)) {
+        return;
+      }
+    }
+
     if (agent.historyPrimed && !options?.force) {
       await this.hydrateProviderSubagentsFromHistory(agent, options?.broadcast);
       return;
@@ -6351,11 +6500,105 @@ export class AgentManager {
     await this.primeTimelineFromLegacyProviderHistory(agent, broadcast);
   }
 
+  private async fetchPagedHydrationTail(
+    agent: ActiveManagedAgent,
+    handle: AgentPersistenceHandle,
+    paged: PagedAgentHistory,
+  ): Promise<boolean> {
+    try {
+      await paged.fetch({
+        direction: "tail",
+        limit: AgentManager.DEFAULT_PAGED_HYDRATION_TAIL_LIMIT,
+      });
+      return true;
+    } catch (error) {
+      if (!(error instanceof AgentHistoryPaginationUnavailableError)) throw error;
+      this.unpagedHistoryProviders.add(handle.provider);
+      await this.retirePagedHistory(agent.id, paged);
+      if (!this.timelineStore.has(agent.id)) {
+        this.timelineStore.initialize(agent.id, { timestamp: new Date().toISOString() });
+      }
+      return false;
+    }
+  }
+
+  private async forceHydrateTimelineFromPagedHistory(
+    agent: ActiveManagedAgent,
+    handle: AgentPersistenceHandle,
+    broadcast: boolean | (() => boolean),
+  ): Promise<boolean> {
+    const shouldBroadcast = () => (typeof broadcast === "function" ? broadcast() : broadcast);
+    const existing = this.pagedHistories.get(agent.id);
+    if (existing) await this.retirePagedHistory(agent.id, existing);
+    this.agentStreamCoalescer.flushAndDiscard(agent.id);
+    await this.deleteCommittedTimeline(agent.id);
+    this.timelineStore.delete(agent.id);
+    for (const event of this.providerSubagents.deleteParent(agent.id)) {
+      if (shouldBroadcast()) this.dispatch({ type: "provider_subagent", event });
+    }
+    const paged = this.createPagedHistoryForAgent({
+      agentId: agent.id,
+      handle,
+      config: agent.config,
+      workspaceId: agent.workspaceId ?? null,
+      createdAt: agent.createdAt.toISOString(),
+    });
+    if (!(await this.fetchPagedHydrationTail(agent, handle, paged))) return false;
+    agent.historyPrimed = true;
+    this.providerSubagents.markHistoryLoaded(agent.id, agent.internal === true);
+    this.touchUpdatedAt(agent);
+    this.emitState(agent);
+    return true;
+  }
+
+  private async hydrateTimelineFromPagedHistory(
+    agent: ActiveManagedAgent,
+    options?: HydrateTimelineOptions,
+  ): Promise<boolean> {
+    const handle = agent.persistence;
+    if (!handle) return false;
+    if (options?.force) {
+      return this.forceHydrateTimelineFromPagedHistory(agent, handle, options.broadcast ?? false);
+    }
+
+    let paged = await this.getActivePagedHistory(agent.id);
+    if (paged?.isCurrent()) {
+      if (!paged.hasLoadedPages && !(await this.fetchPagedHydrationTail(agent, handle, paged))) {
+        return false;
+      }
+      agent.historyPrimed = true;
+      this.providerSubagents.markHistoryLoaded(agent.id, agent.internal === true);
+      return true;
+    }
+    const hasExistingRows =
+      this.timelineStore.has(agent.id) && this.timelineStore.getRows(agent.id).length > 0;
+    if (agent.historyPrimed || hasExistingRows) {
+      agent.historyPrimed = true;
+      this.providerSubagents.markHistoryLoaded(agent.id, agent.internal === true);
+      return true;
+    }
+    paged = this.createPagedHistoryForAgent({
+      agentId: agent.id,
+      handle,
+      config: agent.config,
+      workspaceId: agent.workspaceId ?? null,
+      createdAt: agent.createdAt.toISOString(),
+    });
+    if (!(await this.fetchPagedHydrationTail(agent, handle, paged))) return false;
+    agent.historyPrimed = true;
+    this.providerSubagents.markHistoryLoaded(agent.id, agent.internal === true);
+    return true;
+  }
+
   private async hydrateProviderSubagentsFromHistory(
     agent: ActiveManagedAgent,
     broadcastOption?: boolean | (() => boolean),
   ): Promise<void> {
     if (this.providerSubagents.hasLoadedHistory(agent.id)) return;
+    if (agent.session.supportsHistoryProviderSubagents === false) {
+      this.providerSubagents.markHistoryLoaded(agent.id, agent.internal === true);
+      return;
+    }
     // Committed root rows do not contain provider-child descriptors or their
     // separate timelines. Replay those without duplicating the root rows.
     const children: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] = [];

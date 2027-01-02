@@ -18,6 +18,18 @@ export type TimelineProjectionKind =
   | "identity";
 export type TimelineLimitDirection = "tail" | "before" | "after";
 
+/**
+ * Safety cap on `wholeTurns: true` expansion for bounded (`limit > 0`) requests.
+ * Normal turns stay whole; pathological multi-thousand-step turns split cleanly
+ * across pages instead of forcing an unbounded fetch and giant wire payload.
+ */
+export const MIN_WHOLE_TURN_PAGE_CAP = 400;
+export const WHOLE_TURN_PAGE_MULTIPLIER = 5;
+
+export function wholeTurnPageCap(limit: number): number {
+  return Math.max(limit * WHOLE_TURN_PAGE_MULTIPLIER, MIN_WHOLE_TURN_PAGE_CAP);
+}
+
 export interface TimelineProjectionEntry {
   item: AgentTimelineItem;
   turnId?: string;
@@ -440,7 +452,11 @@ export class TimelineProjection {
     const limit = Math.max(0, Math.floor(input.limit ?? 0));
     const requestedStart = limit === 0 ? 0 : Math.max(0, this.rows.length - limit);
     const coveredStart = this.spans[this.spanIndex(requestedStart)].start;
-    const start = input.wholeTurns ? this.wholeTurnWindowStart(coveredStart) : coveredStart;
+    const minTurnStart =
+      input.wholeTurns && limit > 0 ? Math.max(0, this.rows.length - wholeTurnPageCap(limit)) : 0;
+    const start = input.wholeTurns
+      ? this.wholeTurnWindowStart(coveredStart, minTurnStart)
+      : coveredStart;
     return {
       entries: this.rows.slice(start),
       startSeq: this.rows[start].seqStart,
@@ -450,10 +466,11 @@ export class TimelineProjection {
     };
   }
 
-  private wholeTurnWindowStart(requestedStart: number): number {
+  private wholeTurnWindowStart(requestedStart: number, minStart = 0): number {
     let start = requestedStart;
     for (;;) {
-      while (start > 0 && continuesProjectedTurn(this.rows[start - 1], this.rows[start])) start--;
+      while (start > minStart && continuesProjectedTurn(this.rows[start - 1], this.rows[start]))
+        start--;
       // Source coverage can pull in an earlier tool and therefore its entire run.
       const coveredStart = this.spans[this.spanIndex(start)].start;
       if (coveredStart === start) return start;
@@ -509,12 +526,16 @@ export class TimelineProjection {
       }
       const limit = Math.max(0, Math.floor(input.limit ?? 0));
       const requestedStart = limit === 0 ? 0 : Math.max(0, low - limit);
-      const start = input.wholeTurns ? this.wholeTurnWindowStart(requestedStart) : requestedStart;
+      const maxRows = limit > 0 ? wholeTurnPageCap(limit) : Number.POSITIVE_INFINITY;
+      const minTurnStart = input.wholeTurns && limit > 0 ? Math.max(0, low - maxRows) : 0;
+      const start = input.wholeTurns
+        ? this.wholeTurnWindowStart(requestedStart, minTurnStart)
+        : requestedStart;
       // Choose the window before extending the right edge, so a prompt jump
       // cannot lose its target when the next turn is arbitrarily large.
       if (input.wholeTurns) {
-        while (low < this.rows.length && continuesProjectedTurn(this.rows[low - 1], this.rows[low]))
-          low++;
+        const maxEnd = limit > 0 ? Math.min(this.rows.length, start + maxRows) : this.rows.length;
+        while (low < maxEnd && continuesProjectedTurn(this.rows[low - 1], this.rows[low])) low++;
       }
       let selectedEnd = endSeq;
       if (input.wholeTurns)
